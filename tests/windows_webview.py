@@ -38,6 +38,12 @@ def main() -> None:
             if not window.events.loaded.wait(30):
                 raise AssertionError("WebView2 did not load the desktop UI")
             wait_for("document.querySelectorAll('.card3d--active').length === 1")
+            service = webview_app._SERVICE
+            left, top, width, height = service._window_bounds()
+            if not service._panel_hit_test(left + width - 1, top + height - 1):
+                raise AssertionError("The last physical panel pixel must ignore clicks")
+            if service._panel_hit_test(left + width + 1, top + height):
+                raise AssertionError("Outside clicks must be eligible for anchoring")
             print("WebView2 loaded cards through the Python bridge", flush=True)
             window.run_js("document.getElementById('btn-preview').click()")
             wait_for("!document.getElementById('btn-stop').disabled && "

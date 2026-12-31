@@ -8,14 +8,12 @@ $PythonCandidates = @(@{ Command = $VenvPython; Args = @() })
 if ($env:MOUSE_SKETCH_PYTHON) {
     $PythonCandidates += @{ Command = $env:MOUSE_SKETCH_PYTHON; Args = @() }
 }
-$PythonCandidates += @(
-    @{ Command = (Join-Path $env:LOCALAPPDATA "Programs\Python\Python312\python.exe"); Args = @() },
-    @{ Command = (Join-Path $env:LOCALAPPDATA "Programs\Python\Python311\python.exe"); Args = @() },
-    @{ Command = "py"; Args = @("-3.12") },
-    @{ Command = "py"; Args = @("-3.11") },
-    @{ Command = "py"; Args = @("-3.10") },
-    @{ Command = "python"; Args = @() }
-)
+foreach ($version in @('3.12', '3.13', '3.14', '3.15', '3.11', '3.10')) {
+    $folder = "Programs\Python\Python" + $version.Replace('.', '') + "\python.exe"
+    $PythonCandidates += @{ Command = (Join-Path $env:LOCALAPPDATA $folder); Args = @() }
+    $PythonCandidates += @{ Command = "py"; Args = @("-$version") }
+}
+$PythonCandidates += @{ Command = "python"; Args = @() }
 
 $PythonCmd = $null
 $PythonArgs = @()
@@ -33,7 +31,7 @@ foreach ($candidate in $PythonCandidates) {
 }
 
 if (-not $PythonCmd) {
-    throw "Python 3.10-3.12 x64 with Tcl/Tk not found. Install Python 3.12 x64 and try again."
+    throw "Python 3.10-3.15 x64 with Tcl/Tk not found. Install Python 3.12 x64 and try again."
 }
 
 Write-Host "Using interpreter: $PythonCmd $PythonArgs"

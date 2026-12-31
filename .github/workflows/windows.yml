@@ -14,7 +14,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python: ['3.10', '3.11', '3.12']
+        python: ['3.10', '3.11', '3.12', '3.13', '3.14', '3.15']
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -31,6 +31,10 @@ jobs:
         run: |
           $env:MOUSE_SKETCH_PYTHON = (Get-Command python).Source
           .\scripts\setup.ps1
+          $version = .\.venv\Scripts\python.exe -c "import sys; print('%d.%d' % sys.version_info[:2])"
+          if ($version -ne '${{ matrix.python }}') { throw "Unexpected interpreter $version" }
+          .\.venv\Scripts\python.exe -m pip check
+          if ($LASTEXITCODE -ne 0) { throw 'Inconsistent dependencies' }
           .\.venv\Scripts\python.exe -m tests.run
       - name: Build the Windows folder and verify runtime resources
         if: matrix.python == '3.12'

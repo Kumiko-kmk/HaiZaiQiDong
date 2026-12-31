@@ -53,7 +53,7 @@ class WebApi:
         if self._window is None:
             return self._service.get_state()
         result = self._window.create_file_dialog(
-            webview.OPEN_DIALOG,
+            webview.FileDialog.OPEN,
             allow_multiple=False,
             file_types=("JSON files (*.json)", "All files (*.*)"),
         )
@@ -65,7 +65,7 @@ class WebApi:
         if self._window is None or not valid_preset_id(preset_id):
             return {"status": "error", "message": "无法导出此预设。"}
         destination = self._window.create_file_dialog(
-            webview.SAVE_DIALOG,
+            webview.FileDialog.SAVE,
             save_filename=f"{preset_id}.json",
             file_types=("JSON files (*.json)",),
         )
@@ -85,7 +85,7 @@ class WebApi:
                 "message": "程序窗口尚未就绪。",
             }
         result = self._window.create_file_dialog(
-            webview.OPEN_DIALOG,
+            webview.FileDialog.OPEN,
             allow_multiple=False,
             file_types=("SVG files (*.svg)",),
         )

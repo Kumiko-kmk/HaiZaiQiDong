@@ -90,6 +90,16 @@ class AppServiceTerminationTests(unittest.TestCase):
         self.assertEqual(state["appState"], "terminating")
         self.assertFalse(state["cardsEnabled"])
 
+    def test_unavailable_bounds_and_physical_virtual_screen_coordinates(self) -> None:
+        service, _, _ = self._make_service()
+        service.set_window_bounds_provider(lambda: None)
+        self.assertTrue(service._panel_hit_test(1200, 420))
+        service.set_window_bounds_provider(lambda: (-900, 150, 720, 446))
+        self.assertTrue(service._panel_hit_test(-900, 150))
+        self.assertTrue(service._panel_hit_test(-181, 595))
+        self.assertFalse(service._panel_hit_test(-180, 595))
+        self.assertFalse(service._panel_hit_test(-181, 596))
+
     def test_draw_button_setting_controls_next_draw_session(self) -> None:
         service, _router, _controller = self._make_service()
         service._build_settings = AppService._build_settings.__get__(service, AppService)

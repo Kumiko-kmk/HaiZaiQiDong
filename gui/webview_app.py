@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import ctypes
 import json
 import logging
 import queue
 import sys
 import threading
+from ctypes import wintypes
 from pathlib import Path
 
 import webview
@@ -49,13 +51,12 @@ def _dispatch_updates(updates: queue.SimpleQueue) -> None:
         _notify_ui(state)
 
 
-def _window_bounds():
-    if _WINDOW is None:
+def _native_bounds(handle: int):
+    """pynput reports desktop pixels, pywebview 6 reports logical pixels."""
+    rect = wintypes.RECT()
+    if not ctypes.windll.user32.GetWindowRect(wintypes.HWND(handle), ctypes.byref(rect)):
         return None
-    try:
-        return (_WINDOW.x, _WINDOW.y, _WINDOW.width, _WINDOW.height)
-    except Exception:
-        return (0, 0, WINDOW_WIDTH, WINDOW_HEIGHT)
+    return rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top
 
 
 def run_app() -> None:
@@ -72,7 +73,6 @@ def run_app() -> None:
 
     updates = queue.SimpleQueue()
     service.set_ui_notifier(updates.put)
-    service.set_window_bounds_provider(_window_bounds)
 
     window = webview.create_window(
         "HaiZaiQiDong",
@@ -96,6 +96,9 @@ def run_app() -> None:
     ).start()
 
     def on_loaded() -> None:
+        # Capture the HWND once. The low-level hook must not call into WebView2.
+        handle = window.native.Handle.ToInt64()
+        service.set_window_bounds_provider(lambda: _native_bounds(handle))
         service.start()
 
     def on_closing() -> None:

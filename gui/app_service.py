@@ -451,9 +451,9 @@ class AppService:
             return False
         bounds = self._window_bounds()
         if bounds is None:
-            return False
+            return True  # Ignore clicks while the native window is unavailable.
         left, top, width, height = bounds
-        return left <= x <= left + width and top <= y <= top + height
+        return left <= x < left + width and top <= y < top + height
 
     def _enter_ready(self) -> Dict[str, Any]:
         if self.selected_preset is None:
