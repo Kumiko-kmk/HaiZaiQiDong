@@ -40,11 +40,13 @@ MAX_SVG_BYTES = 2 * 1024 * 1024
 _LOG = logging.getLogger(__name__)
 
 
-def preset_preview_url(preset_id: str, custom_preview_path: Optional[Path] = None) -> str:
+def preset_preview_url(
+    preset_id: str, custom_preview_path: Optional[Path] = None, *, is_custom: bool = False,
+) -> str:
     if not valid_preset_id(preset_id):
         return ""
     filename = f"{preset_id}.png"
-    if (bundle_root() / PRESET_PREVIEW_DIR / filename).is_file():
+    if not is_custom and (bundle_root() / PRESET_PREVIEW_DIR / filename).is_file():
         return f"assets/preset-previews/{filename}"
     if isinstance(custom_preview_path, Path) and custom_preview_path.is_file():
         try:
@@ -62,10 +64,13 @@ def preset_preview_url(preset_id: str, custom_preview_path: Optional[Path] = Non
 def preset_to_dict(
     preset: Preset,
     custom_preview_path: Optional[Path] = None,
+    *,
+    is_custom: bool = False,
 ) -> Dict[str, Any]:
-    preview = preset_preview_url(preset.id, custom_preview_path)
+    preview = preset_preview_url(preset.id, custom_preview_path, is_custom=is_custom)
     return {
         "id": preset.id,
+        "isCustom": is_custom,
         "name": preset.name,
         "description": preset.description or "简笔画预设",
         "tags": list(getattr(preset, "tags", ())),
@@ -623,10 +628,9 @@ class AppService:
         return {
             **self._session_state(message),
             "presets": [
-                {
-                    **preset_to_dict(p, self.registry.preview_path(p.id)),
-                    "isCustom": self.registry.is_custom(p.id) is True,
-                }
+                preset_to_dict(
+                    p, self.registry.preview_path(p.id), is_custom=self.registry.is_custom(p.id) is True,
+                )
                 for p in self.filtered_presets
             ],
             "libraryCount": len(self.filtered_presets),

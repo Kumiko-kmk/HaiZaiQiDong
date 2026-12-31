@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import math
 import re
 from dataclasses import dataclass
+from functools import cached_property
 from typing import List, Tuple
 
 from core.curves.bounds import stroke_extrema
@@ -173,6 +176,12 @@ class Preset:
     tags: Tuple[str, ...] = ()
     menu_order: int | None = None
     draw_button: MouseButton = MouseButton.RIGHT
+
+    @cached_property
+    def drawing_key(self) -> str:
+        """Keep the same thumbnail when renaming, but never after changing strokes."""
+        drawing = [self.id, [stroke.to_dict() for stroke in self.strokes]]
+        return hashlib.sha256(json.dumps(drawing, separators=(",", ":")).encode()).hexdigest()
 
     @classmethod
     def from_dict(cls, data: dict) -> Preset:

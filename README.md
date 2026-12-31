@@ -49,6 +49,8 @@
 
 按 `Win+R`，输入 `%APPDATA%\HaiZaiQiDong`。**备份作品时复制整个 `presets\custom` 目录**，其中包含 JSON 和 `_previews` 下的缩略图。也可以用「导出」单独分享一个 JSON。
 
+缩略图会跟随笔画内容更新。旧版只按 ID 命名的缩略图会保留在原处，卡片会用 JSON 中的笔画生成预览。
+
 | 相对路径 | 内容 |
 | --- | --- |
 | `presets\custom\` | 手绘预设、已保存的 SVG 和导入的 JSON |

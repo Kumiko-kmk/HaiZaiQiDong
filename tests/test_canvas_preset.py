@@ -113,7 +113,8 @@ class CanvasPresetRegistryTests(RegistryTestCase):
 
         self.assertEqual(updated.id, original.id)
         self.assertEqual(updated.name, "修改后")
-        self.assertEqual(preview_path.read_bytes(), PNG_SIGNATURE + b"new")
+        self.assertFalse(preview_path.exists())
+        self.assertEqual(self.registry.preview_path(updated.id).read_bytes(), PNG_SIGNATURE + b"new")
         self.assertEqual(len(list(self.root.glob("*.json"))), 1)
         saved = json.loads(preset_path.read_text(encoding="utf-8"))
         self.assertEqual(saved["id"], original.id)

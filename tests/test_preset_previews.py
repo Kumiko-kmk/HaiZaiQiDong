@@ -26,8 +26,10 @@ class PresetPreviewTests(unittest.TestCase):
 
             with patch("gui.app_service.bundle_root", return_value=root):
                 card = preset_to_dict(preset)
+                custom = preset_to_dict(preset, is_custom=True)
 
         self.assertEqual(card["previewUrl"], "assets/preset-previews/sts2_test.png")
+        self.assertEqual(custom["previewUrl"], "")
         self.assertEqual(card["tags"], ["战士"])
 
     def test_missing_preview_keeps_vector_fallback(self) -> None:

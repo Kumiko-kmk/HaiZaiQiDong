@@ -65,6 +65,44 @@ class PresetImportTests(RegistryTestCase):
             self.registry.delete_custom_preset("draft")
         self.assertEqual(json.loads(path.read_text()), data)
 
+    def test_reusing_an_id_never_reuses_or_deletes_a_different_drawing_preview(self):
+        original = self.registry.create_canvas_preset(
+            name="旧图", strokes=[[[0, 0], [1, 1]]],
+            canvas_width=400, canvas_height=200, preview_png=PNG_SIGNATURE + b"old",
+        )
+        thumbnail = self.registry.preview_path(original.id)
+        legacy = thumbnail.with_name(f"{original.id}.png")
+        legacy.write_bytes(PNG_SIGNATURE + b"legacy")
+        # Simulate a manual move or a previous uninstall that left thumbnails.
+        (self.custom_dir / f"{original.id}.json").rename(self.root / "original.json")
+        self.registry.reload()
+        service = make_app_service(registry=self.registry, state=AppState.IDLE).service
+        imported = service.import_json(write_preset(self.root, original.id))
+        for state in (imported, service.refresh_presets()):
+            [card] = state["presets"]
+            self.assertEqual(card["previewUrl"], "")
+            self.assertTrue(card["strokes"])
+        self.registry.delete_custom_preset(original.id)
+        self.assertEqual(thumbnail.read_bytes(), PNG_SIGNATURE + b"old")
+        self.assertEqual(legacy.read_bytes(), PNG_SIGNATURE + b"legacy")
+
+    def test_preview_follows_geometry_across_rename_restart_and_external_edits(self):
+        original = self.registry.create_canvas_preset(
+            name="图", strokes=[[[0, 0], [1, 1]]],
+            canvas_width=400, canvas_height=200, preview_png=PNG_SIGNATURE + b"original",
+        )
+        thumbnail = self.registry.preview_path(original.id)
+        self.registry.rename_custom_preset(original.id, "新名字")
+        self.registry.reload()
+        self.assertEqual(self.registry.preview_path(original.id), thumbnail)
+        path = self.custom_dir / f"{original.id}.json"
+        data = json.loads(path.read_text(encoding="utf-8"))
+        data["strokes"] = [{"points": [[1, 2], [3, 4]]}]
+        path.write_text(json.dumps(data))
+        self.registry.reload()
+        self.assertIsNone(self.registry.preview_path(original.id))
+        self.assertEqual(thumbnail.read_bytes(), PNG_SIGNATURE + b"original")
+
     def test_preview_directory_redirect_cannot_read_write_or_delete_external_files(self):
         path = write_preset(self.custom_dir, "draft")
         self.registry.reload()
@@ -98,6 +136,11 @@ class PresetImportTests(RegistryTestCase):
         with self.assertRaisesRegex(ValueError, "已有预览图"):
             self.registry.update_canvas_preset(
                 preset.id, name="修改", preview_png=PNG_SIGNATURE, **options,
+            )
+        with self.assertRaisesRegex(ValueError, "已有预览图"):
+            self.registry.update_canvas_preset(
+                preset.id, name="换图", preview_png=PNG_SIGNATURE, strokes=[[[0, 0], [0, 1]]],
+                canvas_width=400, canvas_height=200,
             )
         self.assertEqual(self.registry.get_editable_custom_preset(preset.id).name, "原稿")
         self.assertEqual(thumbnail.stat().st_size, MAX_PREVIEW_BYTES + 1)

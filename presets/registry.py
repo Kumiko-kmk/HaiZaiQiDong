@@ -21,6 +21,7 @@ OWNER_TAG_ORDER = ("战士", "猎手", "储君", "骨妹", "鸡煲", "其他")
 _OWNER_TAG_RANK = {tag: index for index, tag in enumerate(OWNER_TAG_ORDER)}
 MAX_JSON_BYTES = 8 * 1024 * 1024
 MAX_PREVIEW_BYTES = 2 * 1024 * 1024
+_PREVIEW_TOO_LARGE = "已有预览图超过 2 MB，请先移走该文件或另存为新预设。"
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 
 
@@ -84,10 +85,13 @@ class PresetRegistry:
     def preview_dir(self) -> Path:
         return self._custom_data_dir / "_previews"
 
-    def _preview_target(self, preset_id: str) -> Path:
-        if not valid_preset_id(preset_id):
+    def _preview_target(self, preset: Preset) -> Path:
+        if not valid_preset_id(preset.id):
             raise ValueError("预设 id 无效。")
-        path = self.preview_dir / f"{preset_id}.png"
+        # An id may be reused after deletion, or an existing JSON file edited
+        # outside the program. Only associate a cache entry with this drawing.
+        # Old id-only thumbnails stay untouched. The card can render vectors.
+        path = self.preview_dir / f"v2-{preset.drawing_key}.png"
         # resolve() also follows NTFS junctions on supported Python versions.
         if (self.preview_dir.is_symlink()
                 or self.preview_dir.resolve() != self._custom_root / "_previews"
@@ -97,10 +101,20 @@ class PresetRegistry:
 
     def preview_path(self, preset_id: str) -> Optional[Path]:
         try:
-            path = self._preview_target(preset_id)
+            if not valid_preset_id(preset_id) or not self.is_custom(preset_id) or not self.preview_dir.is_dir():
+                return None
+            path = self._preview_target(self._presets[preset_id])
             return path if path.is_file() else None
         except (OSError, RuntimeError, ValueError):
             return None
+
+    @staticmethod
+    def _remove_preview(preview: Optional[Path]) -> None:
+        if preview is not None:
+            try:
+                preview.unlink(missing_ok=True)
+            except OSError as exc:
+                _LOG.warning("Unable to remove preview %s: %s", preview.name, exc)
 
     def reload(self) -> None:
         # Publish a new library only after reading all files. Built-ins always
@@ -323,7 +337,11 @@ class PresetRegistry:
         *,
         json_target: Optional[Path] = None,
     ) -> None:
-        preview_target = self._preview_target(preset.id)
+        old_thumbnail = self.preview_path(preset.id)
+        preview_target = self._preview_target(preset)
+        if (old_thumbnail is not None and old_thumbnail != preview_target
+                and old_thumbnail.stat().st_size > MAX_PREVIEW_BYTES):
+            raise ValueError(_PREVIEW_TOO_LARGE)
         self.preview_dir.mkdir(parents=True, exist_ok=True)
         json_target = json_target or self._custom_data_dir / f"{preset.id}.json"
         content = _json_bytes(preset_dict)
@@ -332,7 +350,7 @@ class PresetRegistry:
             with preview_target.open("rb") as handle:
                 previous_preview = handle.read(MAX_PREVIEW_BYTES + 1)
             if len(previous_preview) > MAX_PREVIEW_BYTES:
-                raise ValueError("已有预览图超过 2 MB，请先移走该文件或另存为新预设。")
+                raise ValueError(_PREVIEW_TOO_LARGE)
         replace_bytes(preview_target, preview_png)
         try:
             replace_bytes(json_target, content)
@@ -347,6 +365,8 @@ class PresetRegistry:
             except OSError:
                 _LOG.exception("Unable to restore preview %s", preview_target.name)
             raise
+        if old_thumbnail != preview_target:
+            self._remove_preview(old_thumbnail)
         self._presets[preset.id] = preset
         self._custom_paths[preset.id] = json_target
         self._snapshots[preset.id] = hashlib.sha256(content).digest()
@@ -369,12 +389,7 @@ class PresetRegistry:
         path, _ = self._managed_custom_file(preset_id, "删除")
         preset = self._presets[str(preset_id)]
         path.unlink()
-        preview = self.preview_path(preset.id)
-        if preview is not None:
-            try:
-                preview.unlink(missing_ok=True)
-            except OSError as exc:
-                _LOG.warning("Unable to remove preview %s: %s", preview.name, exc)
+        self._remove_preview(self.preview_path(preset.id))
         self._presets.pop(preset.id, None)
         self._custom_paths.pop(preset.id, None)
         self._snapshots.pop(preset.id, None)
