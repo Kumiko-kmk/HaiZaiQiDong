@@ -9,11 +9,9 @@ from core.elevation import ElevationError, ensure_administrator, show_elevation_
 
 def _launch() -> None:
     from core.runtime_logging import configure_runtime_logging
-    from gui.pythonnet_runtime import configure_frozen_pythonnet
     from gui.tk_env import ensure_tcl_tk_env
 
     configure_runtime_logging()
-    configure_frozen_pythonnet()
     ensure_tcl_tk_env()
 
     from gui.webview_app import run_app

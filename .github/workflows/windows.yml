@@ -39,7 +39,7 @@ jobs:
           .\scripts\build.ps1
           $root = 'dist\HaiZaiQiDong\_internal'
           foreach ($file in @('web\index.html', 'web\js\preset-search.js',
-              'web\js\app.js', 'web\css\app.css', 'pythonnet.runtime.config',
+              'web\js\app.js', 'web\css\app.css', '..\HaiZaiQiDong.exe.config',
               'pythonnet\runtime\Python.Runtime.dll', '_tkinter.pyd',
               'tcl\tcl8.6\init.tcl', 'tcl\tk8.6\tk.tcl')) {
             if (-not (Test-Path (Join-Path $root $file))) { throw "Missing $file" }

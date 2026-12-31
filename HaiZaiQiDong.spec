@@ -2,6 +2,7 @@
 """PyInstaller spec for HaiZaiQiDong (Windows)."""
 
 import os
+import shutil
 import sys
 from pathlib import Path
 
@@ -49,6 +50,7 @@ hiddenimports += [
     "pynput.keyboard._win32",
     "pynput.mouse._win32",
     "webview",
+    "pythonnet",
     "clr_loader",
 ]
 
@@ -75,7 +77,6 @@ if sys.platform == "win32":
 
 datas = [(str(project_dir / "web"), "web")]
 datas += [(str(project_dir / "presets" / "data"), "presets/data")]
-datas += [(str(project_dir / "pythonnet.runtime.config"), ".")]
 datas += runtime_datas
 
 a = Analysis(
@@ -125,4 +126,12 @@ coll = COLLECT(
     upx=True,
     upx_exclude=[],
     name="HaiZaiQiDong",
+)
+
+# Let .NET Framework load the application's configuration in its default
+# AppDomain, as it does in a source run. A second Python.NET domain can crash
+# during interpreter teardown even after WebView2 has closed successfully.
+shutil.copyfile(
+    project_dir / "pythonnet.runtime.config",
+    Path(DISTPATH) / "HaiZaiQiDong" / "HaiZaiQiDong.exe.config",
 )
