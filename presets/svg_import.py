@@ -23,22 +23,13 @@ IDENTITY: Affine = (1.0, 0.0, 0.0, 1.0, 0.0, 0.0)
 _NUMBER_RE = re.compile(r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d+)?")
 _SEPARATOR_RE = re.compile(r"[\s,]*")
 _TRANSFORM_RE = re.compile(r"([A-Za-z]+)\s*\(([^)]*)\)")
-BRIDGE_GAP_FACTOR = 1.0
-MIN_BRIDGE_GAP = 0.5
-_EPS = 1e-6
+BRIDGE_GAP_FACTOR = 0.0
 
 
 @dataclass
 class _StrokeRaw:
     segments: List[SegmentDict]
     closed: bool
-
-
-@dataclass
-class _ParseContext:
-    bridge_gap: float
-    strokes: List[_StrokeRaw]
-    open_stroke: _StrokeRaw | None = None
 
 
 def _finite_number(raw: str | float) -> float:
@@ -168,11 +159,30 @@ def extract_svg_strokes(
 
 
 def _extract_contours(root: ET.Element, bridge_gap_factor: float) -> List[_StrokeRaw]:
-    bridge_gap = _resolve_bridge_gap(root, bridge_gap_factor=bridge_gap_factor)
-    context = _ParseContext(bridge_gap=bridge_gap, strokes=[])
-    _walk_svg_element(root, IDENTITY, context)
-    _flush_open_stroke(context)
-    return context.strokes
+    strokes: List[_StrokeRaw] = []
+    _walk_svg_element(root, IDENTITY, strokes)
+    strokes = [stroke for stroke in strokes if _is_valid_stroke(stroke.segments)]
+    # An explicit move lifts the pen, even when the two endpoints coincide.
+    # Keep the optional join setting for callers repairing tiny tracing gaps.
+    if bridge_gap_factor <= 0 or len(strokes) < 2:
+        return strokes
+    points = [p for stroke in strokes for s in stroke.segments for p in _segment_control_points(s)]
+    gap_limit = math.hypot(*_bbox_size(points)) * min(0.006 * bridge_gap_factor, 0.01)
+    joined: List[_StrokeRaw] = []
+    for stroke in strokes:
+        if joined and not (stroke.closed or joined[-1].closed):
+            left, right = joined[-1].segments, stroke.segments
+            _, end = _stroke_endpoints(left)
+            start, _ = _stroke_endpoints(right)
+            if math.dist(end, start) <= gap_limit:
+                if right[0]["type"] == "move":
+                    if end != start:
+                        left.append({"type": "line", "to": list(start)})
+                    right = right[1:]
+                left.extend(right)
+                continue
+        joined.append(stroke)
+    return joined
 
 
 def _extract_filled_centerlines(root: ET.Element) -> list[StrokePoints] | None:
@@ -323,7 +333,7 @@ def _filled_element_polygons(
 ) -> list[StrokePoints]:
     polygons: list[StrokePoints] = []
     if tag == "path":
-        for subpath in _parse_path_segments(element.get("d", ""), bridge_gap=0.0):
+        for subpath in _parse_path_segments(element.get("d", "")):
             if not subpath.closed:
                 return []
             transformed = _apply_affine_to_segments(subpath.segments, matrix)
@@ -375,27 +385,15 @@ def _flatten_raw_segments(segments: Sequence[SegmentDict]) -> StrokePoints:
 def _walk_svg_element(
     element: ET.Element,
     parent_matrix: Affine,
-    context: _ParseContext,
-    *,
-    inherited_stroke_width: float | None = None,
+    strokes: List[_StrokeRaw],
 ) -> None:
     matrix = _compose_affine(parent_matrix, _parse_transform_matrix(element.get("transform")))
-    raw_stroke_width = element.get("stroke-width")
-    stroke_width = inherited_stroke_width
-    if raw_stroke_width is not None:
-        try:
-            stroke_width = float(raw_stroke_width)
-        except ValueError:
-            pass
-
     tag = element.tag.rsplit("}", 1)[-1]
     if tag == "path":
         d = element.get("d", "")
-        scale = _affine_scale_factor(matrix)
-        local_bridge_gap = context.bridge_gap / max(scale, _EPS)
-        for subpath in _parse_path_segments(d, bridge_gap=local_bridge_gap):
+        for subpath in _parse_path_segments(d):
             segments = _apply_affine_to_segments(subpath.segments, matrix)
-            _ingest_stroke(context, _StrokeRaw(segments=segments, closed=subpath.closed))
+            strokes.append(_StrokeRaw(segments=segments, closed=subpath.closed))
     elif tag == "line":
         x1 = _finite_number(element.get("x1", 0))
         y1 = _finite_number(element.get("y1", 0))
@@ -403,17 +401,17 @@ def _walk_svg_element(
         y2 = _finite_number(element.get("y2", 0))
         points = _apply_affine([(x1, y1), (x2, y2)], matrix)
         segments = _points_to_line_segments(points)
-        _ingest_stroke(context, _StrokeRaw(segments=segments, closed=False))
+        strokes.append(_StrokeRaw(segments=segments, closed=False))
     elif tag == "polyline":
         raw = _parse_points_attr(element.get("points", ""))
         points = _apply_affine(raw, matrix)
         segments = _points_to_line_segments(points)
-        _ingest_stroke(context, _StrokeRaw(segments=segments, closed=False))
+        strokes.append(_StrokeRaw(segments=segments, closed=False))
     elif tag == "polygon":
         raw = _parse_points_attr(element.get("points", ""))
         points = _apply_affine(raw, matrix)
         segments = _points_to_line_segments(points, closed=True)
-        _ingest_stroke(context, _StrokeRaw(segments=segments, closed=True))
+        strokes.append(_StrokeRaw(segments=segments, closed=True))
     elif tag == "circle":
         cx = _finite_number(element.get("cx", 0))
         cy = _finite_number(element.get("cy", 0))
@@ -421,7 +419,7 @@ def _walk_svg_element(
         if r > 0:
             points = _apply_affine(_circle_points(cx, cy, r), matrix)
             segments = _points_to_polyline_segment(points)
-            _ingest_stroke(context, _StrokeRaw(segments=segments, closed=True))
+            strokes.append(_StrokeRaw(segments=segments, closed=True))
     elif tag == "ellipse":
         cx = _finite_number(element.get("cx", 0))
         cy = _finite_number(element.get("cy", 0))
@@ -430,7 +428,7 @@ def _walk_svg_element(
         if rx > 0 and ry > 0:
             points = _apply_affine(_ellipse_points(cx, cy, rx, ry), matrix)
             segments = _points_to_polyline_segment(points)
-            _ingest_stroke(context, _StrokeRaw(segments=segments, closed=True))
+            strokes.append(_StrokeRaw(segments=segments, closed=True))
     elif tag == "rect":
         x = _finite_number(element.get("x", 0))
         y = _finite_number(element.get("y", 0))
@@ -442,13 +440,10 @@ def _walk_svg_element(
                 matrix,
             )
             segments = _points_to_polyline_segment(points)
-            _ingest_stroke(context, _StrokeRaw(segments=segments, closed=True))
+            strokes.append(_StrokeRaw(segments=segments, closed=True))
 
     for child in element:
-        _walk_svg_element(child, matrix, context, inherited_stroke_width=stroke_width)
-
-    if tag == "g":
-        _flush_open_stroke(context)
+        _walk_svg_element(child, matrix, strokes)
 
 
 def _is_valid_stroke(segments: Sequence[SegmentDict]) -> bool:
@@ -457,79 +452,11 @@ def _is_valid_stroke(segments: Sequence[SegmentDict]) -> bool:
     return any(seg.get("type") != "move" for seg in segments)
 
 
-def _distance(a: Point, b: Point) -> float:
-    return math.hypot(b[0] - a[0], b[1] - a[1])
-
-
 def _stroke_endpoints(segments: Sequence[SegmentDict]) -> Tuple[Point, Point]:
     first, last = segments[0], segments[-1]
     start = first["points"][0] if first["type"] == "polyline" else first["to"]
     end = last["points"][-1] if last["type"] == "polyline" else last["to"]
     return tuple(start), tuple(end)
-
-
-def _flush_open_stroke(context: _ParseContext) -> None:
-    if context.open_stroke is not None and _is_valid_stroke(context.open_stroke.segments):
-        context.strokes.append(context.open_stroke)
-    context.open_stroke = None
-
-
-def _bridge_segments(
-    left: List[SegmentDict],
-    right: Sequence[SegmentDict],
-    *,
-    bridge_gap: float,
-) -> List[SegmentDict] | None:
-    if not left or not right:
-        return None
-    _, end_left = _stroke_endpoints(left)
-    start_right, _ = _stroke_endpoints(right)
-    gap = _distance(end_left, start_right)
-    if gap > bridge_gap:
-        return None
-    if gap > _EPS:
-        left.append({"type": "line", "to": list(start_right)})
-    left.extend(right[1:] if right[0].get("type") == "move" else right)
-    return left
-
-
-def _ingest_stroke(context: _ParseContext, stroke: _StrokeRaw) -> None:
-    if not _is_valid_stroke(stroke.segments):
-        return
-
-    if context.open_stroke is None:
-        if stroke.closed:
-            context.strokes.append(stroke)
-            return
-        context.open_stroke = stroke
-        return
-
-    if stroke.closed:
-        _flush_open_stroke(context)
-        context.strokes.append(stroke)
-        return
-
-    if context.open_stroke.closed:
-        _flush_open_stroke(context)
-        context.open_stroke = stroke
-        return
-
-    merged = _bridge_segments(
-        context.open_stroke.segments,
-        stroke.segments,
-        bridge_gap=context.bridge_gap,
-    )
-    if merged is not None:
-        context.open_stroke = _StrokeRaw(segments=merged, closed=False)
-        return
-
-    _flush_open_stroke(context)
-    context.open_stroke = stroke
-
-
-def _affine_scale_factor(matrix: Affine) -> float:
-    a, b, c, d, _, _ = matrix
-    return (math.hypot(a, b) + math.hypot(c, d)) / 2.0
 
 
 def _path_commands(d: str) -> Iterator[tuple[str, list[float]]]:
@@ -578,85 +505,6 @@ def _endpoint(command: str, values: list[float], current: Point) -> Point:
         return (current[0], current[1] + values[0] if command == "v" else values[0])
     x, y = values[-2:]
     return (current[0] + x, current[1] + y) if command.islower() else (x, y)
-
-
-def _path_measurements(d: str) -> tuple[StrokePoints, List[float]]:
-    points: StrokePoints = []
-    gaps: List[float] = []
-    start = current = (0.0, 0.0)
-    has_geometry = False
-    for command, values in _path_commands(d):
-        if command in "Zz":
-            current = start
-            continue
-        end = _endpoint(command, values, current)
-        if command in "Mm":
-            if has_geometry:
-                gaps.append(_distance(current, end))
-            start = end
-            has_geometry = False
-        else:
-            has_geometry = True
-        current = end
-        points.append(current)
-    return points, gaps
-
-
-def _resolve_bridge_gap(root: ET.Element, *, bridge_gap_factor: float) -> float:
-    stroke_widths: List[float] = []
-    subpath_gaps: List[float] = []
-    bbox_points: List[Point] = []
-
-    def walk(element: ET.Element, matrix: Affine, inherited_stroke_width: float | None) -> None:
-        local_matrix = _compose_affine(matrix, _parse_transform_matrix(element.get("transform")))
-        scale = _affine_scale_factor(local_matrix)
-        stroke_width = inherited_stroke_width
-        raw_stroke_width = element.get("stroke-width")
-        if raw_stroke_width is not None:
-            try:
-                stroke_width = float(raw_stroke_width)
-            except ValueError:
-                pass
-        if stroke_width is not None:
-            stroke_widths.append(stroke_width * scale)
-
-        tag = element.tag.rsplit("}", 1)[-1]
-        if tag == "path":
-            d = element.get("d", "")
-            points, gaps = _path_measurements(d)
-            bbox_points.extend(_apply_affine(points, local_matrix))
-            subpath_gaps.extend(gap * scale for gap in gaps)
-
-        for child in element:
-            walk(child, local_matrix, stroke_width)
-
-    walk(root, IDENTITY, None)
-
-    if bbox_points:
-        width, height = _bbox_size(bbox_points)
-        bbox_diag = math.hypot(width, height)
-    else:
-        bbox_diag = 0.0
-
-    if stroke_widths:
-        stroke_width = sum(stroke_widths) / len(stroke_widths)
-    elif subpath_gaps:
-        positive = sorted(gap for gap in subpath_gaps if gap > _EPS)
-        if positive:
-            min_gap = positive[0]
-            p10 = positive[min(len(positive) - 1, max(1, len(positive) // 10))]
-            p25 = positive[len(positive) // 4]
-            # Fine voids sit in the low end of the gap distribution, not the median.
-            stroke_width = min(p25, max(min_gap * 2.5, p10 * 1.5))
-        else:
-            stroke_width = 0.0
-    else:
-        stroke_width = 0.0
-
-    if bbox_diag > 0:
-        stroke_width = max(stroke_width, bbox_diag * 0.006)
-
-    return max(stroke_width * bridge_gap_factor, MIN_BRIDGE_GAP)
 
 
 def _points_to_line_segments(points: StrokePoints, *, closed: bool = False) -> List[SegmentDict]:
@@ -727,9 +575,10 @@ def _parse_transform_matrix(raw: str | None) -> Affine:
     matrix = IDENTITY
     if not raw:
         return matrix
-    end = 0
-    for match in _TRANSFORM_RE.finditer(raw):
-        if raw[end:match.start()].strip(" ,\t\r\n"):
+    pos = _SEPARATOR_RE.match(raw).end()
+    while pos < len(raw):
+        match = _TRANSFORM_RE.match(raw, pos)
+        if match is None:
             raise ValueError("SVG 变换格式无效。")
         kind = match.group(1).lower()
         parts = _number_list(match.group(2))
@@ -751,9 +600,7 @@ def _parse_transform_matrix(raw: str | None) -> Affine:
         else:
             raise ValueError(f"SVG 变换无效：{kind}")
         matrix = _compose_affine(matrix, local)
-        end = match.end()
-    if raw[end:].strip(" ,\t\r\n"):
-        raise ValueError("SVG 变换格式无效。")
+        pos = _SEPARATOR_RE.match(raw, match.end()).end()
     return matrix
 
 
@@ -826,7 +673,7 @@ def _segment_control_points(segment: SegmentDict) -> List[Point]:
     raise ValueError(f"Unsupported segment type for bbox: {seg_type!r}")
 
 
-def _parse_path_segments(d: str, *, bridge_gap: float = MIN_BRIDGE_GAP) -> List[_StrokeRaw]:
+def _parse_path_segments(d: str) -> List[_StrokeRaw]:
     subpaths: List[_StrokeRaw] = []
     segments: List[SegmentDict] = []
     current = start = (0.0, 0.0)
@@ -846,15 +693,8 @@ def _parse_path_segments(d: str, *, bridge_gap: float = MIN_BRIDGE_GAP) -> List[
         upper = cmd.upper()
         end = start if upper == "Z" else _endpoint(cmd, args, current)
         if upper == "M":
-            gap = _distance(current, end)
-            if bridge_gap > 0 and gap <= bridge_gap and prev_cmd == "Z" and subpaths:
-                segments = subpaths.pop().segments
-            if bridge_gap > 0 and gap <= bridge_gap and len(segments) > 1:
-                if gap > _EPS:
-                    segments.append({"type": "line", "to": list(end)})
-            else:
-                flush(False)
-                segments = [{"type": "move", "to": list(end)}]
+            flush(False)
+            segments = [{"type": "move", "to": list(end)}]
             start = end
             prev_control = None
         elif upper == "Z":

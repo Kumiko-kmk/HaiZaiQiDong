@@ -55,8 +55,29 @@ class SvgContourParserTests(unittest.TestCase):
         sample = Path(__file__).resolve().parents[1] / "presets" / "data" / "lineart_star_scene.svg"
         strokes = svg_to_stroke_dicts(sample.read_text(encoding="utf-8"))
 
-        self.assertEqual(len(strokes), 283)
+        # The sample has 300 separate paths. None of its gaps are pen strokes.
+        self.assertEqual(len(strokes), 300)
         self.assertLessEqual(len(strokes), MAX_CANVAS_STROKES)
+
+    def test_move_always_starts_a_separate_stroke_even_after_closing_or_scaling(self):
+        for path in ("M0 0L10 0M100 100L110 100", "M0 0L10 0ZM100 100L110 100",
+                     "M0 0L10 0m0 0l10 0", "M0 0L10 0M10.01 0L20 0"):
+            for scale in (1, 0.00001, 1000):
+                svg = (f'<svg><path stroke="black" fill="none" transform="scale({scale})" '
+                       f'd="{path}"/></svg>')
+                with self.subTest(path=path, scale=scale):
+                    a, b = svg_to_stroke_dicts(svg)
+                    self.assertEqual(len(a["segments"]), 3 if "Z" in path else 2)
+                    self.assertEqual([s["type"] for s in b["segments"]], ["move", "line"])
+
+    def test_joining_tracing_gaps_requires_opt_in_and_never_bridges_long_distances(self):
+        svg = '<svg><path d="M0 0H10 M10.01 0H20 M100 100H110"/></svg>'
+        self.assertEqual(len(extract_svg_strokes(svg)), 3)
+        self.assertEqual(len(extract_svg_strokes(svg, bridge_gap_factor=1)), 2)
+
+    def test_long_invalid_transform_is_rejected_without_searching_every_suffix(self):
+        with self.assertRaisesRegex(ValueError, "变换格式"):
+            svg_to_stroke_dicts(f'<svg><line x2="1" transform="{"X" * 100_000}"/></svg>')
 
     def test_explicit_filled_thick_path_is_reduced_to_its_centerline(self) -> None:
         svg = '<svg><path fill="#000000" d="M0 0 H100 V20 H0 Z" /></svg>'
