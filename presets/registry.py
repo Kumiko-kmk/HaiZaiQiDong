@@ -207,10 +207,7 @@ class PresetRegistry:
         preview_png: bytes,
     ) -> Preset:
         """Replace an editable custom preset while preserving its identifier."""
-        path = self._managed_custom_path(preset_id)
-        if path is None:
-            raise ValueError("只能更改自定义预设。")
-        data = _read_json(path)
+        path, data = self._managed_custom_file(preset_id, "更改")
 
         clean_name, normalized_strokes = self._prepare_canvas_content(
             name=name,
@@ -228,9 +225,20 @@ class PresetRegistry:
         return preset
 
     def get_editable_custom_preset(self, preset_id: str) -> Preset:
-        if self._managed_custom_path(preset_id) is None:
-            raise ValueError("只能更改自定义预设。")
+        self._managed_custom_file(preset_id, "更改")
         return self._presets[str(preset_id)]
+
+    def export_json(self, preset_id: str, destination: Path) -> None:
+        """Export a self-contained vector preset, including any extra metadata."""
+        _, data = self._managed_custom_file(preset_id, "导出")
+        if destination.suffix.lower() != ".json":
+            raise ValueError("请以 .json 为后缀保存。")
+        if destination.is_symlink() or any(
+            destination.resolve().is_relative_to(directory.resolve())
+            for directory in (self._custom_data_dir, self._data_dir)
+        ):
+            raise ValueError("请选择预设库之外的文件夹，避免覆盖已有预设。")
+        _replace_bytes(destination, _json_bytes(data))
 
     def _prepare_canvas_content(
         self,
@@ -328,11 +336,8 @@ class PresetRegistry:
         self._custom_paths[preset.id] = json_target
 
     def rename_custom_preset(self, preset_id: str, name: object) -> Preset:
-        path = self._managed_custom_path(preset_id)
-        if path is None:
-            raise ValueError("只能重命名自定义预设。")
+        path, data = self._managed_custom_file(preset_id, "重命名")
         clean_name = _clean_preset_name(name)
-        data = _read_json(path)
         data["name"] = clean_name
         preset = Preset.from_dict(data)
         if preset.id != str(preset_id):
@@ -343,9 +348,7 @@ class PresetRegistry:
         return preset
 
     def delete_custom_preset(self, preset_id: str) -> Preset:
-        path = self._managed_custom_path(preset_id)
-        if path is None:
-            raise ValueError("只能删除自定义预设。")
+        path, _ = self._managed_custom_file(preset_id, "删除")
         preset = self._presets[str(preset_id)]
         path.unlink()
         preview = self.preview_dir / f"{preset.id}.png"
@@ -357,15 +360,15 @@ class PresetRegistry:
         self._custom_paths.pop(preset.id, None)
         return preset
 
-    def _managed_custom_path(self, preset_id: str) -> Optional[Path]:
+    def _managed_custom_file(self, preset_id: str, action: str) -> tuple[Path, dict]:
         path = self._custom_paths.get(preset_id)
-        if path is None or path.is_symlink() or not path.is_file():
-            return None
-        if path.resolve().parent != self._custom_data_dir.resolve():
-            return None
-        if _read_json(path).get("id") != preset_id:
-            raise ValueError("预设文件已改变，请重新加载。")
-        return path
+        if (path is None or path.is_symlink() or not path.is_file()
+                or path.resolve().parent != self._custom_data_dir.resolve()):
+            raise ValueError(f"只能{action}自定义预设。")
+        data = _read_json(path)
+        if Preset.from_dict(data) != self._presets[preset_id]:
+            raise ValueError("预设文件已在外部更改。请先另存草稿，再重启程序。")
+        return path, data
 
     @staticmethod
     def _normalize_canvas_stroke(

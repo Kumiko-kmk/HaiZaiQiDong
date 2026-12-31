@@ -227,6 +227,16 @@ class AppService:
         except Exception as exc:
             return self._build_state(message=f"导入失败：{exc}")
 
+    @_synchronized
+    def export_json(self, preset_id: str, destination: Path) -> dict:
+        if self.app_state is not AppState.IDLE:
+            return {"status": "error", "message": "请先结束当前绘制状态。"}
+        try:
+            self.registry.export_json(preset_id, destination)
+            return {"status": "exported", "message": f"已导出到 {destination.name}。"}
+        except (OSError, ValueError, TypeError, KeyError, OverflowError, RecursionError) as exc:
+            return {"status": "error", "message": f"导出失败：{exc}"}
+
     def load_svg_to_canvas(self, path: Path) -> Dict[str, Any]:
         """Parse an SVG into an editable canvas draft without persisting it."""
         if self.app_state is not AppState.IDLE:

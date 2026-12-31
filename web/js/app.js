@@ -146,6 +146,7 @@ function renderManagedPresets() {
         <div class="managed-preset__actions">
           <button class="managed-preset__button" type="button" data-manage-action="edit">更改</button>
           <button class="managed-preset__button" type="button" data-manage-action="rename-start">重命名</button>
+          <button class="managed-preset__button" type="button" data-manage-action="export" title="导出 JSON 文件">导出</button>
           <button class="managed-preset__button managed-preset__button--danger" type="button" data-manage-action="delete-start">删除</button>
         </div>
       </div>`;
@@ -372,6 +373,15 @@ function initPresetManager(selectCanvasTool) {
     const presetId = row.dataset.presetId;
     const action = button.dataset.manageAction;
     feedback();
+    if (action === "export") {
+      runOperation(async () => {
+        const result = await callApi("export_preset", presetId);
+        if (result?.status !== "cancelled") {
+          feedback(result?.message || "导出失败，请重试。", result?.status !== "exported");
+        }
+      });
+      return;
+    }
     if (action === "edit") {
       if (canvasEditor.hasDrawing() && !window.confirm("编辑预设将替换画布上的草稿和撤销记录，继续吗？")) return;
       runOperation(async () => {

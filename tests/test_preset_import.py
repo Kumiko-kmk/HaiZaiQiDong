@@ -11,6 +11,32 @@ from tests.support import RegistryTestCase, make_app_service, write_preset
 class PresetImportTests(RegistryTestCase):
     split_registry = True
 
+    def test_export_roundtrip_preserves_metadata_and_does_not_write_in_library(self):
+        path = write_preset(self.root, "piece", tags=["画布"], menu_order=18)
+        data = json.loads(path.read_text(encoding="utf-8"))
+        data["notes"] = "保留附加信息"
+        path.write_text(json.dumps(data))
+        original = self.registry.import_json(path)
+        for target in (self.custom_dir / "piece.json", self.builtin_dir / "other.json", self.root / "bad.svg"):
+            with self.assertRaises(ValueError):
+                self.registry.export_json(original.id, target)
+        copy = self.root / "backup.json"
+        self.registry.export_json(original.id, copy)
+        self.assertEqual(json.loads(copy.read_text(encoding="utf-8"))["notes"], "保留附加信息")
+        self.registry.delete_custom_preset(original.id)
+        self.assertEqual(self.registry.import_json(copy), original)
+
+    def test_external_edit_cannot_be_overwritten_or_deleted_from_an_old_session(self):
+        path = write_preset(self.custom_dir, "draft")
+        self.registry.reload()
+        external = '{"id":"draft","name":"new","strokes":[{"points":[[1,2]]}]}'
+        path.write_text(external)
+        with self.assertRaisesRegex(ValueError, "外部更改"):
+            self.registry.rename_custom_preset("draft", "old")
+        with self.assertRaisesRegex(ValueError, "外部更改"):
+            self.registry.delete_custom_preset("draft")
+        self.assertEqual(path.read_text(), external)
+
     def test_imported_preset_is_selectable_editable_and_survives_restart(self):
         write_preset(self.builtin_dir, "default")
         self.registry.reload()

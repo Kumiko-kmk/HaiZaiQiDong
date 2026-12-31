@@ -8,6 +8,7 @@ from typing import Any, Dict, Optional
 import webview
 
 from gui.app_service import AppService
+from presets.models import valid_preset_id
 
 
 class WebApi:
@@ -59,6 +60,21 @@ class WebApi:
         if not result:
             return self._service.get_state()
         return self._service.import_json(Path(result[0]))
+
+    def export_preset(self, preset_id: str) -> dict:
+        if self._window is None or not valid_preset_id(preset_id):
+            return {"status": "error", "message": "无法导出此预设。"}
+        destination = self._window.create_file_dialog(
+            webview.SAVE_DIALOG,
+            save_filename=f"{preset_id}.json",
+            file_types=("JSON files (*.json)",),
+        )
+        if not destination:
+            return {"status": "cancelled"}
+        # WinForms returns a string for save dialogs, other backends a tuple.
+        if isinstance(destination, (tuple, list)):
+            destination = destination[0]
+        return self._service.export_json(preset_id, Path(destination))
 
     def load_svg_to_canvas(self) -> Dict[str, Any]:
         if self._window is None:

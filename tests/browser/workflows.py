@@ -1,5 +1,6 @@
 """Real DOM/bridge tests. Run separately with python -m unittest tests.browser.workflows."""
 
+import json
 from datetime import datetime
 from unittest.mock import patch
 
@@ -247,6 +248,11 @@ class DesktopWorkflows(BrowserCase):
         page.locator("#btn-import-json").click()
         expect(page.locator("#manage-message")).to_contain_text("已存在")
         expect(page.locator(".managed-preset")).to_have_count(1)
+        backup = self.root / "备份.json"
+        self.window.create_file_dialog.return_value = str(backup)
+        page.locator('[data-manage-action="export"]').click()
+        expect(page.locator("#manage-message")).to_contain_text("已导出")
+        self.assertEqual(json.loads(backup.read_text(encoding="utf-8"))["id"], "手绘样例")
         page.locator("#btn-manage-close").click()
         self.edit_first()
         self.save("更新后")
