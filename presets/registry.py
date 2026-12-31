@@ -6,11 +6,11 @@ import hashlib
 import json
 import logging
 import math
-import tempfile
 import uuid
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence
 
+from core.atomic_files import replace_bytes
 from core.app_paths import custom_presets_dir, presets_data_dir
 from presets.models import MAX_CANVAS_POINTS, MAX_CANVAS_STROKES, Preset, valid_preset_id
 
@@ -58,18 +58,6 @@ def _json_bytes(data: dict) -> bytes:
     if len(raw) > MAX_JSON_BYTES:
         raise ValueError("JSON 文件过大，不能超过 8 MB。")
     return raw
-
-
-def _replace_bytes(target: Path, content: bytes) -> None:
-    """Write next to the destination so a failed write leaves it untouched."""
-    handle = tempfile.NamedTemporaryFile(dir=target.parent, suffix=".tmp", delete=False)
-    temporary = Path(handle.name)
-    try:
-        with handle:
-            handle.write(content)
-        temporary.replace(target)
-    finally:
-        temporary.unlink(missing_ok=True)
 
 
 class PresetRegistry:
@@ -261,7 +249,7 @@ class PresetRegistry:
             for directory in (self._custom_data_dir, self._data_dir)
         ):
             raise ValueError("请选择预设库之外的文件夹，避免覆盖已有预设。")
-        _replace_bytes(destination, _json_bytes(data))
+        replace_bytes(destination, _json_bytes(data))
 
     def _prepare_canvas_content(
         self,
@@ -345,9 +333,9 @@ class PresetRegistry:
                 previous_preview = handle.read(MAX_PREVIEW_BYTES + 1)
             if len(previous_preview) > MAX_PREVIEW_BYTES:
                 raise ValueError("已有预览图超过 2 MB，请先移走该文件或另存为新预设。")
-        _replace_bytes(preview_target, preview_png)
+        replace_bytes(preview_target, preview_png)
         try:
-            _replace_bytes(json_target, content)
+            replace_bytes(json_target, content)
         except OSError:
             # JSON is authoritative and has not been replaced. Only the preview
             # needs rolling back, never rewrite a working preset in place.
@@ -355,7 +343,7 @@ class PresetRegistry:
                 if previous_preview is None:
                     preview_target.unlink(missing_ok=True)
                 else:
-                    _replace_bytes(preview_target, previous_preview)
+                    replace_bytes(preview_target, previous_preview)
             except OSError:
                 _LOG.exception("Unable to restore preview %s", preview_target.name)
             raise
@@ -372,7 +360,7 @@ class PresetRegistry:
             raise ValueError("预设标识不匹配。")
 
         content = _json_bytes(data)
-        _replace_bytes(path, content)
+        replace_bytes(path, content)
         self._snapshots[preset.id] = hashlib.sha256(content).digest()
         self._presets[preset.id] = preset
         return preset

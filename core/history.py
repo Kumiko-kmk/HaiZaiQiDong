@@ -12,6 +12,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, List, Mapping, Tuple
 
+from core.atomic_files import atomic_writer
+
 Point = Tuple[float, float]
 _LOG = logging.getLogger(__name__)
 _SCHEMA_VERSION = 1
@@ -117,21 +119,15 @@ class HistoryStore:
     def _compact(self) -> None:
         if self._log_path is None:
             return
-        temporary = self._log_path.with_suffix(self._log_path.suffix + ".tmp")
         try:
             self._log_path.parent.mkdir(parents=True, exist_ok=True)
-            with temporary.open("w", encoding="utf-8", newline="\n") as handle:
+            with atomic_writer(self._log_path) as handle:
                 for entry in reversed(self._entries):
-                    json.dump(_entry_to_dict(entry), handle, ensure_ascii=False, separators=(",", ":"))
-                    handle.write("\n")
-            temporary.replace(self._log_path)
+                    data = json.dumps(_entry_to_dict(entry), ensure_ascii=False, separators=(",", ":"))
+                    handle.write((data + "\n").encode("utf-8"))
             self._persisted_line_count = len(self._entries)
         except OSError:
             _LOG.warning("Unable to compact draw history log: %s", self._log_path, exc_info=True)
-            try:
-                temporary.unlink(missing_ok=True)
-            except OSError:
-                pass
 
 
 def _entry_to_dict(entry: HistoryEntry) -> dict[str, Any]:

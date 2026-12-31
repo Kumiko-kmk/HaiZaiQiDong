@@ -53,6 +53,7 @@
 | --- | --- |
 | `presets\custom\` | 手绘预设、已保存的 SVG 和导入的 JSON |
 | `presets\data\` | 打包版同步的内置预设，升级时可能更新，请勿在此保存自己的作品 |
+| `presets\backups\` | 新版打包程序同步内置预设时，先备份有差异或已下架的旧文件。需要恢复时可复制到其他目录，检查 ID 后用「导入 JSON」载入 |
 | `settings.json` | 窗口置顶、绘制键和主题配色 |
 | `logs\drawing-history.jsonl` | 绘制历史。界面显示最近 200 次，含状态、用时等信息 |
 | `logs\runtime.log` | 启动、预览和输入异常的诊断日志 |

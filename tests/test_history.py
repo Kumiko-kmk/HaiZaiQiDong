@@ -77,6 +77,8 @@ class PersistentHistoryTests(unittest.TestCase):
     def test_memory_and_log_are_bounded(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "drawing-history.jsonl"
+            existing_file = path.with_suffix(".jsonl.tmp")
+            existing_file.write_bytes(b"untouched")
             store = HistoryStore(max_entries=3, log_path=path)
             for index in range(8):
                 store.add(make_entry(index))
@@ -88,6 +90,7 @@ class PersistentHistoryTests(unittest.TestCase):
                 ["预设 7", "预设 6", "预设 5"],
             )
             self.assertLessEqual(len(path.read_text(encoding="utf-8").splitlines()), 6)
+            self.assertEqual(existing_file.read_bytes(), b"untouched")
 
 
 if __name__ == "__main__":

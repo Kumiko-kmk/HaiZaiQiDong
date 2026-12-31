@@ -5,10 +5,10 @@ from __future__ import annotations
 import json
 import logging
 import re
-import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
+from core.atomic_files import replace_bytes
 from core.mouse_controller import MouseButton
 
 _LOG = logging.getLogger(__name__)
@@ -56,13 +56,4 @@ class Preferences:
             "previewColor": self.preview_color,
         }
         path.parent.mkdir(parents=True, exist_ok=True)
-        handle = tempfile.NamedTemporaryFile(
-            mode="w", encoding="utf-8", dir=path.parent, suffix=".tmp", delete=False
-        )
-        temporary = Path(handle.name)
-        try:
-            with handle:
-                json.dump(values, handle, indent=2)
-            temporary.replace(path)
-        finally:
-            temporary.unlink(missing_ok=True)
+        replace_bytes(path, json.dumps(values, indent=2).encode("utf-8"))
