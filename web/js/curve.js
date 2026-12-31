@@ -14,12 +14,12 @@ function lerp(a, b, t) {
 }
 
 function chordHeight(point, start, end) {
-  const chord = distance(start, end);
-  if (chord < EPS) return distance(point, start);
-  const cross = Math.abs(
-    (end[0] - start[0]) * (start[1] - point[1]) - (start[0] - point[0]) * (end[1] - point[1])
-  );
-  return cross / chord;
+  const dx = end[0] - start[0];
+  const dy = end[1] - start[1];
+  const squared = dx * dx + dy * dy;
+  if (squared < EPS * EPS) return distance(point, start);
+  const t = ((point[0] - start[0]) * dx + (point[1] - start[1]) * dy) / squared;
+  return distance(point, lerp(start, end, Math.max(0, Math.min(t, 1))));
 }
 
 function subdivideLine(start, end, maxStepPx) {
@@ -29,25 +29,8 @@ function subdivideLine(start, end, maxStepPx) {
   return Array.from({ length: steps + 1 }, (_, index) => lerp(start, end, index / steps));
 }
 
-function cubicAt(p0, p1, p2, p3, t) {
-  const u = 1 - t;
-  return [
-    u ** 3 * p0[0] + 3 * u ** 2 * t * p1[0] + 3 * u * t ** 2 * p2[0] + t ** 3 * p3[0],
-    u ** 3 * p0[1] + 3 * u ** 2 * t * p1[1] + 3 * u * t ** 2 * p2[1] + t ** 3 * p3[1],
-  ];
-}
-
-function quadraticAt(p0, p1, p2, t) {
-  const u = 1 - t;
-  return [
-    u ** 2 * p0[0] + 2 * u * t * p1[0] + t ** 2 * p2[0],
-    u ** 2 * p0[1] + 2 * u * t * p1[1] + t ** 2 * p2[1],
-  ];
-}
-
 function flattenCubic(p0, p1, p2, p3, flatnessPx, maxStepPx, depth = 0) {
-  const mid = cubicAt(p0, p1, p2, p3, 0.5);
-  const sagitta = chordHeight(mid, p0, p3);
+  const sagitta = Math.max(chordHeight(p1, p0, p3), chordHeight(p2, p0, p3));
   const span = distance(p0, p3);
   if (depth >= MAX_DEPTH || (sagitta <= flatnessPx && span <= maxStepPx)) {
     return [p0, p3];
@@ -64,8 +47,7 @@ function flattenCubic(p0, p1, p2, p3, flatnessPx, maxStepPx, depth = 0) {
 }
 
 function flattenQuadratic(p0, p1, p2, flatnessPx, maxStepPx, depth = 0) {
-  const mid = quadraticAt(p0, p1, p2, 0.5);
-  const sagitta = chordHeight(mid, p0, p2);
+  const sagitta = chordHeight(p1, p0, p2);
   const span = distance(p0, p2);
   if (depth >= MAX_DEPTH || (sagitta <= flatnessPx && span <= maxStepPx)) {
     return [p0, p2];

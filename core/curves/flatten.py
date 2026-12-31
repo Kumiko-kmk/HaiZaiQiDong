@@ -30,14 +30,14 @@ def _lerp(a: Point, b: Point, t: float) -> Point:
 
 
 def _chord_height(point: Point, start: Point, end: Point) -> float:
-    chord = _distance(start, end)
-    if chord < _EPS:
+    # Distance to the finite segment catches collinear curves which double
+    # back beyond either endpoint as well as curves with zero-length chords.
+    dx, dy = end[0] - start[0], end[1] - start[1]
+    squared = dx * dx + dy * dy
+    if squared < _EPS * _EPS:
         return _distance(point, start)
-    cross = abs(
-        (end[0] - start[0]) * (start[1] - point[1])
-        - (start[0] - point[0]) * (end[1] - start[1])
-    )
-    return cross / chord
+    t = ((point[0] - start[0]) * dx + (point[1] - start[1]) * dy) / squared
+    return _distance(point, _lerp(start, end, max(0.0, min(t, 1.0))))
 
 
 def _append_points(target: List[Point], points: Sequence[Point]) -> None:
@@ -54,22 +54,6 @@ def _subdivide_line(start: Point, end: Point, max_step_px: float) -> List[Point]
     return [_lerp(start, end, index / steps) for index in range(steps + 1)]
 
 
-def _cubic_at(p0: Point, p1: Point, p2: Point, p3: Point, t: float) -> Point:
-    u = 1.0 - t
-    return (
-        u**3 * p0[0] + 3 * u**2 * t * p1[0] + 3 * u * t**2 * p2[0] + t**3 * p3[0],
-        u**3 * p0[1] + 3 * u**2 * t * p1[1] + 3 * u * t**2 * p2[1] + t**3 * p3[1],
-    )
-
-
-def _quadratic_at(p0: Point, p1: Point, p2: Point, t: float) -> Point:
-    u = 1.0 - t
-    return (
-        u**2 * p0[0] + 2 * u * t * p1[0] + t**2 * p2[0],
-        u**2 * p0[1] + 2 * u * t * p1[1] + t**2 * p2[1],
-    )
-
-
 def _flatten_cubic(
     p0: Point,
     p1: Point,
@@ -80,8 +64,8 @@ def _flatten_cubic(
     max_step_px: float,
     depth: int = 0,
 ) -> List[Point]:
-    mid = _cubic_at(p0, p1, p2, p3, 0.5)
-    sagitta = _chord_height(mid, p0, p3)
+    # The midpoint alone can lie on the chord of a pronounced S curve.
+    sagitta = max(_chord_height(p1, p0, p3), _chord_height(p2, p0, p3))
     span = _distance(p0, p3)
     if depth >= _MAX_DEPTH or (sagitta <= flatness_px and span <= max_step_px):
         return [p0, p3]
@@ -109,8 +93,7 @@ def _flatten_quadratic(
     max_step_px: float,
     depth: int = 0,
 ) -> List[Point]:
-    mid = _quadratic_at(p0, p1, p2, 0.5)
-    sagitta = _chord_height(mid, p0, p2)
+    sagitta = _chord_height(p1, p0, p2)
     span = _distance(p0, p2)
     if depth >= _MAX_DEPTH or (sagitta <= flatness_px and span <= max_step_px):
         return [p0, p2]

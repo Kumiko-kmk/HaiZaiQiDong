@@ -169,18 +169,22 @@ def _transitions(neighbors: Sequence[int]) -> int:
 
 def _thin_zhang_suen(filled: set[tuple[int, int]]) -> set[tuple[int, int]]:
     pixels = set(filled)
-    changed = True
-    while changed:
-        changed = False
-        for first_step in (True, False):
+    # A removal can only affect the eight adjacent pixels. Keep separate
+    # candidate sets for the two tests and still remove each batch together.
+    pending = [set(filled), set(filled)]
+    while pending[0] or pending[1]:
+        for phase in (0, 1):
+            candidates, pending[phase] = pending[phase], set()
             removable: list[tuple[int, int]] = []
-            for pixel in pixels:
+            for pixel in candidates:
+                if pixel not in pixels:
+                    continue
                 neighbors = _neighbors(pixel, pixels)
                 count = sum(neighbors)
                 if count < 2 or count > 6 or _transitions(neighbors) != 1:
                     continue
                 north, north_east, east, south_east, south, south_west, west, north_west = neighbors
-                if first_step:
+                if phase == 0:
                     if north * east * south != 0 or east * south * west != 0:
                         continue
                 elif north * east * west != 0 or north * south * west != 0:
@@ -188,7 +192,12 @@ def _thin_zhang_suen(filled: set[tuple[int, int]]) -> set[tuple[int, int]]:
                 removable.append(pixel)
             if removable:
                 pixels.difference_update(removable)
-                changed = True
+                for x, y in removable:
+                    for dx, dy in _NEIGHBOR_OFFSETS:
+                        adjacent = x + dx, y + dy
+                        if adjacent in pixels:
+                            pending[0].add(adjacent)
+                            pending[1].add(adjacent)
     return pixels
 
 
