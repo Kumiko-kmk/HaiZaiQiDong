@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
-import math
 import logging
+import math
 import tempfile
 import uuid
 from pathlib import Path
@@ -40,7 +41,8 @@ def _preset_sort_key(preset: Preset) -> tuple[int, bool, int, str]:
     return owner_rank, missing_order, menu_order, preset.id
 
 
-def _read_json(path: Path) -> dict:
+def _read_json(path: Path) -> tuple[dict, bytes]:
+    """Parse and fingerprint the same bytes, including unrecognized metadata."""
     with path.open("rb") as handle:
         raw = handle.read(MAX_JSON_BYTES + 1)
     if len(raw) > MAX_JSON_BYTES:
@@ -48,7 +50,7 @@ def _read_json(path: Path) -> dict:
     data = json.loads(raw.decode("utf-8-sig"))
     if not isinstance(data, dict):
         raise ValueError("预设文件必须是 JSON 对象。")
-    return data
+    return data, hashlib.sha256(raw).digest()
 
 
 def _json_bytes(data: dict) -> bytes:
@@ -81,7 +83,9 @@ class PresetRegistry:
             self._data_dir if data_dir is not None else custom_presets_dir()
         )
         self._presets: Dict[str, Preset] = {}
+        self._custom_root = self._custom_data_dir.resolve()
         self._custom_paths: Dict[str, Path] = {}
+        self._snapshots: Dict[str, bytes] = {}
         self.reload()
 
     @property
@@ -92,17 +96,30 @@ class PresetRegistry:
     def preview_dir(self) -> Path:
         return self._custom_data_dir / "_previews"
 
-    def preview_path(self, preset_id: str) -> Optional[Path]:
+    def _preview_target(self, preset_id: str) -> Path:
         if not valid_preset_id(preset_id):
-            return None
+            raise ValueError("预设 id 无效。")
         path = self.preview_dir / f"{preset_id}.png"
-        return path if path.is_file() and not path.is_symlink() else None
+        # resolve() also follows NTFS junctions on supported Python versions.
+        if (self.preview_dir.is_symlink()
+                or self.preview_dir.resolve() != self._custom_root / "_previews"
+                or path.is_symlink() or path.resolve() != self._custom_root / "_previews" / path.name):
+            raise ValueError("预览图路径不安全，请检查 _previews 文件夹。")
+        return path
+
+    def preview_path(self, preset_id: str) -> Optional[Path]:
+        try:
+            path = self._preview_target(preset_id)
+            return path if path.is_file() else None
+        except (OSError, RuntimeError, ValueError):
+            return None
 
     def reload(self) -> None:
         # Publish a new library only after reading all files. Built-ins always
         # win duplicate IDs, including case-only collisions on Windows.
         presets: Dict[str, Preset] = {}
         custom_paths: Dict[str, Path] = {}
+        snapshots: Dict[str, bytes] = {}
         seen = set()
         skipped = 0
         directories = [self._data_dir]
@@ -114,7 +131,8 @@ class PresetRegistry:
                 try:
                     if path.is_symlink():
                         raise ValueError("预设文件不能是符号链接。")
-                    preset = Preset.from_dict(_read_json(path))
+                    data, digest = _read_json(path)
+                    preset = Preset.from_dict(data)
                     if preset.id.casefold() in seen:
                         raise ValueError("预设 id 重复。")
                 except (OSError, ValueError, KeyError, TypeError, OverflowError, RecursionError) as exc:
@@ -127,8 +145,10 @@ class PresetRegistry:
                     len(directories) > 1 or "自定义" in preset.tags
                 ):
                     custom_paths[preset.id] = path
+                    snapshots[preset.id] = digest
         self._presets = presets
         self._custom_paths = custom_paths
+        self._snapshots = snapshots
         self.skipped_count = skipped
 
     def list_presets(self) -> List[Preset]:
@@ -140,7 +160,7 @@ class PresetRegistry:
     def import_json(self, source_path: Path) -> Preset:
         if source_path.suffix.lower() != ".json":
             raise ValueError("请选择 JSON 文件。")
-        data = _read_json(source_path)
+        data, _ = _read_json(source_path)
         preset = Preset.from_dict(data)
         if any(identifier.casefold() == preset.id.casefold() for identifier in self._presets):
             raise ValueError("预设 id 已存在，请更改文件中的 id 后重试。")
@@ -149,6 +169,8 @@ class PresetRegistry:
             tags.append("自定义")
         data["tags"] = tags
         preset = Preset.from_dict(data)
+        if self._custom_data_dir.resolve() != self._custom_root:
+            raise ValueError("预设库路径已更改，请重新启动。")
         target = self._custom_data_dir / f"{preset.id}.json"
         content = _json_bytes(data)
         # Save only the verified snapshot, never re-open the source for copying.
@@ -164,6 +186,7 @@ class PresetRegistry:
             raise
         self._presets[preset.id] = preset
         self._custom_paths[preset.id] = target
+        self._snapshots[preset.id] = hashlib.sha256(content).digest()
         return preset
 
     def create_canvas_preset(
@@ -312,12 +335,16 @@ class PresetRegistry:
         *,
         json_target: Optional[Path] = None,
     ) -> None:
-        self._custom_data_dir.mkdir(parents=True, exist_ok=True)
+        preview_target = self._preview_target(preset.id)
         self.preview_dir.mkdir(parents=True, exist_ok=True)
         json_target = json_target or self._custom_data_dir / f"{preset.id}.json"
-        preview_target = self.preview_dir / f"{preset.id}.png"
         content = _json_bytes(preset_dict)
-        previous_preview = preview_target.read_bytes() if preview_target.is_file() else None
+        previous_preview = None
+        if preview_target.is_file():
+            with preview_target.open("rb") as handle:
+                previous_preview = handle.read(MAX_PREVIEW_BYTES + 1)
+            if len(previous_preview) > MAX_PREVIEW_BYTES:
+                raise ValueError("已有预览图超过 2 MB，请先移走该文件或另存为新预设。")
         _replace_bytes(preview_target, preview_png)
         try:
             _replace_bytes(json_target, content)
@@ -334,6 +361,7 @@ class PresetRegistry:
             raise
         self._presets[preset.id] = preset
         self._custom_paths[preset.id] = json_target
+        self._snapshots[preset.id] = hashlib.sha256(content).digest()
 
     def rename_custom_preset(self, preset_id: str, name: object) -> Preset:
         path, data = self._managed_custom_file(preset_id, "重命名")
@@ -343,7 +371,9 @@ class PresetRegistry:
         if preset.id != str(preset_id):
             raise ValueError("预设标识不匹配。")
 
-        _replace_bytes(path, _json_bytes(data))
+        content = _json_bytes(data)
+        _replace_bytes(path, content)
+        self._snapshots[preset.id] = hashlib.sha256(content).digest()
         self._presets[preset.id] = preset
         return preset
 
@@ -351,22 +381,24 @@ class PresetRegistry:
         path, _ = self._managed_custom_file(preset_id, "删除")
         preset = self._presets[str(preset_id)]
         path.unlink()
-        preview = self.preview_dir / f"{preset.id}.png"
-        try:
-            preview.unlink(missing_ok=True)
-        except OSError as exc:
-            _LOG.warning("Unable to remove preview %s: %s", preview.name, exc)
+        preview = self.preview_path(preset.id)
+        if preview is not None:
+            try:
+                preview.unlink(missing_ok=True)
+            except OSError as exc:
+                _LOG.warning("Unable to remove preview %s: %s", preview.name, exc)
         self._presets.pop(preset.id, None)
         self._custom_paths.pop(preset.id, None)
+        self._snapshots.pop(preset.id, None)
         return preset
 
     def _managed_custom_file(self, preset_id: str, action: str) -> tuple[Path, dict]:
         path = self._custom_paths.get(preset_id)
         if (path is None or path.is_symlink() or not path.is_file()
-                or path.resolve().parent != self._custom_data_dir.resolve()):
+                or path.resolve().parent != self._custom_root):
             raise ValueError(f"只能{action}自定义预设。")
-        data = _read_json(path)
-        if Preset.from_dict(data) != self._presets[preset_id]:
+        data, digest = _read_json(path)
+        if digest != self._snapshots.get(preset_id):
             raise ValueError("预设文件已在外部更改。请先另存草稿，再重启程序。")
         return path, data
 

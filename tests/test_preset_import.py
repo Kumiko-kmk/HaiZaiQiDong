@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import json
+import os
+import subprocess
 from unittest.mock import patch
 
 from gui.state import AppState
-from presets.registry import MAX_JSON_BYTES, PNG_SIGNATURE
+from presets.registry import MAX_JSON_BYTES, MAX_PREVIEW_BYTES, PNG_SIGNATURE
 from tests.support import RegistryTestCase, make_app_service, write_preset
 
 
@@ -51,6 +53,54 @@ class PresetImportTests(RegistryTestCase):
         self.registry.reload()
         self.assertEqual(self.registry.get_editable_custom_preset("小猫-2").name, "小猫-2")
         self.assertEqual(service.load_custom_preset_for_edit("小猫-2")["status"], "loaded")
+
+    def test_changing_only_an_extra_field_invalidates_the_loaded_snapshot(self):
+        path = write_preset(self.custom_dir, "draft")
+        self.registry.reload()
+        self.registry.rename_custom_preset("draft", "新名称")
+        data = json.loads(path.read_text(encoding="utf-8"))
+        data["notes"] = "外部新增的备注"
+        path.write_text(json.dumps(data))
+        with self.assertRaisesRegex(ValueError, "外部更改"):
+            self.registry.delete_custom_preset("draft")
+        self.assertEqual(json.loads(path.read_text()), data)
+
+    def test_preview_directory_redirect_cannot_read_write_or_delete_external_files(self):
+        path = write_preset(self.custom_dir, "draft")
+        self.registry.reload()
+        outside = self.root / "outside"
+        outside.mkdir()
+        original = outside / "draft.png"
+        original.write_bytes(b"other program")
+        link = self.registry.preview_dir
+        if os.name == "nt":
+            subprocess.run(["cmd", "/d", "/c", "mklink", "/J", str(link), str(outside)],
+                           capture_output=True, check=True)
+            self.addCleanup(link.rmdir)
+        else:
+            link.symlink_to(outside, target_is_directory=True)
+        self.assertIsNone(self.registry.preview_path("draft"))
+        with self.assertRaisesRegex(ValueError, "预览图路径"):
+            self.registry.update_canvas_preset(
+                "draft", name="画", preview_png=PNG_SIGNATURE, strokes=[[[0, 0], [1, 1]]],
+                canvas_width=400, canvas_height=200,
+            )
+        self.assertEqual(original.read_bytes(), b"other program")
+        self.registry.delete_custom_preset("draft")
+        self.assertFalse(path.exists())
+        self.assertEqual(original.read_bytes(), b"other program")
+
+    def test_oversized_old_thumbnail_prevents_update_without_replacing_either_file(self):
+        options = dict(strokes=[[[0, 0], [1, 1]]], canvas_width=400, canvas_height=200)
+        preset = self.registry.create_canvas_preset(name="原稿", preview_png=PNG_SIGNATURE, **options)
+        thumbnail = self.registry.preview_path(preset.id)
+        thumbnail.write_bytes(b"x" * (MAX_PREVIEW_BYTES + 1))
+        with self.assertRaisesRegex(ValueError, "已有预览图"):
+            self.registry.update_canvas_preset(
+                preset.id, name="修改", preview_png=PNG_SIGNATURE, **options,
+            )
+        self.assertEqual(self.registry.get_editable_custom_preset(preset.id).name, "原稿")
+        self.assertEqual(thumbnail.stat().st_size, MAX_PREVIEW_BYTES + 1)
 
     def test_import_during_preview_does_not_change_library(self):
         service = make_app_service(registry=self.registry, state=AppState.READY).service
