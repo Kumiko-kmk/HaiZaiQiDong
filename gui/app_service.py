@@ -21,8 +21,8 @@ from core.preset_fit import MAX_ZOOM, MIN_ZOOM
 from core.transform import TransformState
 from gui.overlay_bridge import OverlayBridge
 from gui.state import AppState
-from presets.models import Preset
-from presets.registry import MAX_CANVAS_POINTS, MAX_CANVAS_STROKES, get_registry
+from presets.models import MAX_CANVAS_POINTS, MAX_CANVAS_STROKES, Preset, valid_preset_id
+from presets.registry import MAX_PREVIEW_BYTES, PNG_SIGNATURE, get_registry
 from presets.svg_import import svg_title, svg_to_stroke_dicts
 
 WINDOW_WIDTH = 480
@@ -40,12 +40,18 @@ _LOG = logging.getLogger(__name__)
 
 
 def preset_preview_url(preset_id: str, custom_preview_path: Optional[Path] = None) -> str:
+    if not valid_preset_id(preset_id):
+        return ""
     filename = f"{preset_id}.png"
     if (bundle_root() / PRESET_PREVIEW_DIR / filename).is_file():
         return f"assets/preset-previews/{filename}"
     if isinstance(custom_preview_path, Path) and custom_preview_path.is_file():
         try:
-            encoded = base64.b64encode(custom_preview_path.read_bytes()).decode("ascii")
+            with custom_preview_path.open("rb") as handle:
+                data = handle.read(MAX_PREVIEW_BYTES + 1)
+            if len(data) > MAX_PREVIEW_BYTES or not data.startswith(PNG_SIGNATURE):
+                return ""
+            encoded = base64.b64encode(data).decode("ascii")
         except OSError:
             return ""
         return f"data:image/png;base64,{encoded}"
@@ -56,13 +62,14 @@ def preset_to_dict(
     preset: Preset,
     custom_preview_path: Optional[Path] = None,
 ) -> Dict[str, Any]:
+    preview = preset_preview_url(preset.id, custom_preview_path)
     return {
         "id": preset.id,
         "name": preset.name,
         "description": preset.description or "简笔画预设",
         "tags": list(getattr(preset, "tags", ())),
-        "strokes": [stroke.to_dict() for stroke in preset.strokes],
-        "previewUrl": preset_preview_url(preset.id, custom_preview_path),
+        "strokes": [] if preview else [stroke.to_dict() for stroke in preset.strokes],
+        "previewUrl": preview,
     }
 
 
@@ -70,6 +77,8 @@ def decode_png_data_url(value: object) -> bytes:
     prefix = "data:image/png;base64,"
     if not isinstance(value, str) or not value.startswith(prefix):
         raise ValueError("预览图格式无效。")
+    if len(value) - len(prefix) > 4 * ((MAX_PREVIEW_BYTES + 2) // 3):
+        raise ValueError("预览图过大，请适当简化图案。")
     encoded = value[len(prefix):]
     try:
         return base64.b64decode(encoded, validate=True)
@@ -140,23 +149,32 @@ class AppService:
         return self._build_state()
 
     def refresh_presets(self) -> Dict[str, Any]:
+        if self.app_state is not AppState.IDLE:
+            return self._build_state(message="请先结束当前绘制状态，再刷新预设。")
         self.registry.reload()
         self.filtered_presets = self.registry.list_presets()
-        if self.selected_preset is None and self.filtered_presets:
-            self._apply_preset(self.filtered_presets[0])
-        elif self.selected_preset is not None:
-            still_exists = any(p.id == self.selected_preset.id for p in self.filtered_presets)
-            if not still_exists and self.filtered_presets:
-                self._apply_preset(self.filtered_presets[0])
-        return self._build_state()
+        selected_id = self.selected_preset.id if self.selected_preset else None
+        self.selected_preset = next(
+            (p for p in self.filtered_presets if p.id == selected_id),
+            self.filtered_presets[0] if self.filtered_presets else None,
+        )
+        self._reset_transform()
+        skipped = self.registry.skipped_count
+        message = f"已跳过 {skipped} 个无效或重复的预设，详情见运行日志。" if skipped else None
+        return self._build_state(message=message)
 
     def import_json(self, path: Path) -> Dict[str, Any]:
+        if self.app_state is not AppState.IDLE:
+            return self._build_state(message="请先结束当前绘制状态，再导入预设。")
         try:
-            self.registry.import_json(path)
-            self.refresh_presets()
-            return self._build_state(message="预设已导入。")
+            preset = self.registry.import_json(path)
+            self.filtered_presets = self.registry.list_presets()
+            self._apply_preset(preset)
+            state = self._build_state(message=f"已导入预设「{preset.name}」。")
+            state["importedPresetId"] = preset.id
+            return state
         except Exception as exc:
-            return self._build_state(message=f"导入失败: {exc}")
+            return self._build_state(message=f"导入失败：{exc}")
 
     def load_svg_to_canvas(self, path: Path) -> Dict[str, Any]:
         """Parse an SVG into an editable canvas draft without persisting it."""
@@ -170,7 +188,8 @@ class AppService:
         try:
             if path.suffix.lower() != ".svg":
                 raise ValueError("请选择 SVG 文件。")
-            raw = path.read_bytes()
+            with path.open("rb") as handle:
+                raw = handle.read(MAX_SVG_BYTES + 1)
             if len(raw) > MAX_SVG_BYTES:
                 raise ValueError("SVG 文件过大，不能超过 2 MB。")
             try:
@@ -471,7 +490,10 @@ class AppService:
         return {
             "appState": self.app_state.name.lower(),
             "presets": [
-                preset_to_dict(p, self.registry.preview_path(p.id))
+                {
+                    **preset_to_dict(p, self.registry.preview_path(p.id)),
+                    "isCustom": self.registry.is_custom(p.id) is True,
+                }
                 for p in self.filtered_presets
             ],
             "selectedPresetId": self.selected_preset.id if self.selected_preset else None,

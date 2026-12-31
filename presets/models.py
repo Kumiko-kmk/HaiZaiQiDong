@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import math
+import re
 from dataclasses import dataclass
 from typing import List, Tuple
 
@@ -20,6 +22,65 @@ from core.curves.segments import (
 from core.mouse_controller import MouseButton
 
 Point = Tuple[float, float]
+MAX_CANVAS_STROKES = 1024
+MAX_CANVAS_POINTS = 50_000
+_MAX_PATH_LENGTH = 1_000_000
+_RESERVED_ID = re.compile(r"CON|PRN|AUX|NUL|(?:COM|LPT)[0-9¹²³]", re.IGNORECASE)
+
+
+def valid_preset_id(value: object) -> bool:
+    """Identifiers become Windows filenames for presets and their thumbnails."""
+    return (
+        isinstance(value, str)
+        and re.fullmatch(r"[\w-][\w .-]{0,95}", value) is not None
+        and not value.endswith((".", " "))
+        and not _RESERVED_ID.fullmatch(value.split(".")[0].rstrip())
+    )
+
+
+def _checked_text(value: object) -> str:
+    text = str(value).strip()
+    text.encode("utf-8")  # reject unpaired surrogates before storage or display
+    return text
+
+
+def _geometry_cost(stroke: Stroke) -> tuple[int, float]:
+    """Bound both source size and the work needed to flatten imported paths."""
+    count = 0
+    length = 0.0
+    pen = None
+    for segment in stroke.segments:
+        if isinstance(segment, (ArcSegment, EllipseSegment)):
+            radii = (segment.radius,) if isinstance(segment, ArcSegment) else (segment.rx, segment.ry)
+            if any(not math.isfinite(r) or r <= 0 for r in radii):
+                raise ValueError("圆弧或椭圆的半径无效。")
+            if isinstance(segment, EllipseSegment) and not math.isfinite(segment.rotation):
+                raise ValueError("椭圆角度无效。")
+            if not abs(segment.end_angle - segment.start_angle) <= 360:
+                raise ValueError("圆弧或椭圆的起止角度无效。")
+            length += math.tau * max(radii)
+            vertices = (segment.center,)
+        elif isinstance(segment, PolylineSegment):
+            vertices = segment.points
+        elif isinstance(segment, MoveSegment):
+            vertices = (segment.to,)
+        else:
+            if pen is None:
+                raise ValueError("直线或贝塞尔曲线缺少起点，请先添加 move。")
+            if isinstance(segment, CubicBezierSegment):
+                vertices = (segment.c1, segment.c2, segment.to)
+            elif isinstance(segment, QuadraticBezierSegment):
+                vertices = (segment.c, segment.to)
+            else:
+                vertices = (segment.to,)
+        count += len(vertices)
+        for point in vertices:
+            if not all(math.isfinite(c) and abs(c) <= _MAX_PATH_LENGTH for c in point):
+                raise ValueError("笔画坐标无效或范围过大。")
+            if pen is not None:
+                length += math.dist(pen, point)
+            pen = point
+    return count, length
 
 
 @dataclass(frozen=True)
@@ -63,10 +124,14 @@ class Stroke:
 
     @classmethod
     def from_dict(cls, data: dict) -> Stroke:
+        if not isinstance(data, dict):
+            raise ValueError("笔画必须是对象。")
         if "segments" in data:
             raw_segments = data.get("segments", [])
             if not isinstance(raw_segments, list) or not raw_segments:
                 raise ValueError("Stroke segments must be a non-empty list")
+            if not all(isinstance(item, dict) for item in raw_segments):
+                raise ValueError("线段必须是对象。")
             segments = tuple(segment_from_dict(item) for item in raw_segments)
             return cls(segments=segments)
 
@@ -76,7 +141,7 @@ class Stroke:
         points: List[Point] = []
         for item in raw_points:
             if not isinstance(item, (list, tuple)) or len(item) < 2:
-                continue
+                raise ValueError("笔画坐标必须是 [x, y]。")
             points.append((float(item[0]), float(item[1])))
         if not points:
             raise ValueError("Stroke must contain at least one point")
@@ -96,10 +161,10 @@ class Preset:
 
     @classmethod
     def from_dict(cls, data: dict) -> Preset:
-        preset_id = str(data.get("id", "")).strip()
-        name = str(data.get("name", preset_id)).strip()
-        if not preset_id:
-            raise ValueError("Preset id is required")
+        preset_id = data.get("id")
+        if not valid_preset_id(preset_id):
+            raise ValueError("预设 id 无效，请使用字母、汉字、数字、下划线或短横线。")
+        name = _checked_text(data.get("name", preset_id))
         if not name:
             raise ValueError("Preset name is required")
 
@@ -107,13 +172,28 @@ class Preset:
         if not isinstance(raw_strokes, list) or not raw_strokes:
             raise ValueError("Preset must contain at least one stroke")
 
-        strokes = [Stroke.from_dict(stroke) for stroke in raw_strokes]
+        strokes = []
+        point_count = 0
+        path_length = 0.0
+        for raw in raw_strokes:
+            segments = Stroke.from_dict(raw).segments
+            # A move inside a stroke means lift the pen, not draw a connector.
+            starts = [0] + [i for i, part in enumerate(segments) if i and isinstance(part, MoveSegment)]
+            for start, end in zip(starts, starts[1:] + [len(segments)]):
+                stroke = Stroke(segments[start:end])
+                count, length = _geometry_cost(stroke)
+                point_count += count
+                path_length += length
+                strokes.append(stroke)
+                if (len(strokes) > MAX_CANVAS_STROKES or point_count > MAX_CANVAS_POINTS
+                        or path_length > _MAX_PATH_LENGTH):
+                    raise ValueError("预设过于复杂，请简化笔画或缩小坐标范围。")
         version = int(data.get("version", 1))
-        description = str(data.get("description", "")).strip()
+        description = _checked_text(data.get("description", ""))
 
         raw_tags = data.get("tags", [])
         tags: Tuple[str, ...] = tuple(
-            str(tag).strip() for tag in raw_tags if str(tag).strip()
+            _checked_text(tag) for tag in raw_tags if str(tag).strip()
         ) if isinstance(raw_tags, list) else ()
 
         raw_menu_order = data.get("menuOrder")
