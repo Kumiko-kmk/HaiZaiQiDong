@@ -562,7 +562,7 @@ function initUi() {
 
   const uploadSvgButton = document.getElementById("btn-canvas-upload-svg");
   uploadSvgButton.addEventListener("click", async () => {
-    if (canvasEditor.hasDrawing() && !window.confirm("上传 SVG 会覆盖当前画布内容，是否继续？")) {
+    if (canvasEditor.hasDraft() && !window.confirm("导入 SVG 会替换画布内容并清除重做记录，继续吗？")) {
       return;
     }
     canvasBusy = true;

@@ -30,6 +30,8 @@ powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\scripts\setup.ps
 
 已有可用的 Edge 或 Chromium 时，可把 `CHROMIUM_PATH` 指向浏览器可执行文件，跳过浏览器下载。测试在回环地址的临时端口提供 `web` 静态资源。预设和设置只写入临时目录。
 
+检查布局时，对照[默认窗口 480 × 297](../docs/images/preset-library.png)和[最小窗口 384 × 237](../docs/images/compact-window.png)。确认最前方的卡片、分类、搜索、预览和关闭按钮都可以操作，载入画布后再调整窗口大小，检查图案比例和橡皮擦落点。
+
 ### 原生窗口和打包
 
 ```powershell

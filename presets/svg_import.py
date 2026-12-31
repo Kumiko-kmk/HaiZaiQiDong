@@ -10,7 +10,6 @@ from typing import Callable, Iterator, List, Sequence, Tuple
 
 from core.curves.flatten import flatten_stroke
 from core.curves.segments import segment_from_dict
-from core.geometry import FLATNESS_PX
 from presets.models import MAX_CANVAS_POINTS, MAX_CANVAS_STROKES
 from presets.svg_centerline import FilledShape, filled_shapes_to_centerlines
 
@@ -24,6 +23,9 @@ _NUMBER_RE = re.compile(r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d+)?")
 _SEPARATOR_RE = re.compile(r"[\s,]*")
 _TRANSFORM_RE = re.compile(r"([A-Za-z]+)\s*\(([^)]*)\)")
 BRIDGE_GAP_FACTOR = 0.0
+# At a displayed radius of 480 px the maximum chord error of a 64-sided
+# circle is 480 * (1 - cos(pi/64)) < 0.58 px, regardless of SVG user units.
+_STEPS_PER_TURN = 64
 
 
 @dataclass
@@ -90,7 +92,7 @@ def _prepare_geometry(root: ET.Element) -> None:
         elif tag in {"polygon", "polyline"}:
             remaining -= len(_parse_points_attr(element.get("points", "")))
         elif tag in {"circle", "ellipse"}:
-            remaining -= 65
+            remaining -= _STEPS_PER_TURN + 1
         elif tag in {"rect", "line"}:
             remaining -= 5
         if remaining < 0:
@@ -562,7 +564,7 @@ def _parse_points_attr(raw: str) -> StrokePoints:
     return list(zip(numbers[::2], numbers[1::2]))
 
 
-def _circle_points(cx: float, cy: float, radius: float, segments: int = 32) -> StrokePoints:
+def _circle_points(cx: float, cy: float, radius: float, segments: int = _STEPS_PER_TURN) -> StrokePoints:
     return [
         (
             cx + radius * math.cos(2 * math.pi * index / segments),
@@ -577,7 +579,7 @@ def _ellipse_points(
     cy: float,
     rx: float,
     ry: float,
-    segments: int = 48,
+    segments: int = _STEPS_PER_TURN,
 ) -> StrokePoints:
     return [
         (
@@ -761,7 +763,7 @@ def _reflect_control(current: Point, control: Point) -> Point:
 
 def _arc_points(current: Point, end: Point, args: list[float]) -> StrokePoints:
     rx, ry, rotation, large, sweep = args[:5]
-    return _flatten_arc(current, end, rx, ry, rotation, int(large), int(sweep), FLATNESS_PX)
+    return _flatten_arc(current, end, rx, ry, rotation, int(large), int(sweep))
 
 
 def _flatten_arc(
@@ -772,7 +774,6 @@ def _flatten_arc(
     rotation_deg: float,
     large_arc: int,
     sweep: int,
-    tolerance: float,
 ) -> StrokePoints:
     if start == end:
         return [start]
@@ -792,6 +793,8 @@ def _flatten_arc(
 
     rx_sq = rx * rx
     ry_sq = ry * ry
+    if not rx_sq or not ry_sq:
+        raise ValueError("SVG 圆弧半径过小。")
     x1_sq = x1 * x1
     y1_sq = y1 * y1
     radii_scale = x1_sq / rx_sq + y1_sq / ry_sq
@@ -829,8 +832,8 @@ def _flatten_arc(
     elif sweep == 1 and delta < 0:
         delta += 2 * math.pi
 
-    arc_length = abs(delta) * max(rx, ry)
-    segments = min(256, max(4, int(math.ceil(arc_length / max(tolerance, 0.1)))))
+    # Use the same angular resolution for equivalent artwork in any units.
+    segments = max(4, math.ceil(abs(delta) * _STEPS_PER_TURN / math.tau))
     points: StrokePoints = [start]
     for step in range(1, segments + 1):
         t = step / segments

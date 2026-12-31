@@ -320,6 +320,23 @@ class DesktopWorkflows(BrowserCase):
         page.keyboard.press("Control+z")
         expect(page.locator("#btn-canvas-save")).to_be_enabled()
 
+    def test_declining_svg_import_preserves_redo_only_draft(self):
+        page = self.page
+        self.navigate("canvas")
+        self.canvas_drag((0.1, 0.2), (0.6, 0.75))
+        original = page.evaluate("canvasEditor.strokes")
+        page.keyboard.press("Control+z")
+        expect(page.locator("#btn-canvas-save")).to_be_disabled()
+        expect(page.locator("#btn-canvas-redo")).to_be_enabled()
+        svg = self.root / "replacement.svg"
+        svg.write_text('<svg><path d="M1 2L3 4"/></svg>')
+        self.choose_file(svg)
+        page.once("dialog", lambda dialog: dialog.dismiss())
+        page.locator("#btn-canvas-upload-svg").click()
+        self.window.create_file_dialog.assert_not_called()
+        page.keyboard.press("Control+y")
+        self.assertEqual(page.evaluate("canvasEditor.strokes"), original)
+
     def test_enter_after_wheel_and_category_click_confirms_the_visible_card(self):
         page = self.page
         page.emulate_media(reduced_motion="reduce")

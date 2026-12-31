@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 import unittest
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -110,6 +111,16 @@ class SvgContourParserTests(unittest.TestCase):
         [dot] = svg_to_stroke_dicts(svg)
         self.assertEqual(dot["segments"], [{"type": "polyline", "points": [[0, 0]]}])
 
+    def test_filled_dots_and_two_pixel_components_do_not_disappear_next_to_a_line(self):
+        for detail in ('<circle cx="140" cy="10" r="10"/>', '<path d="M190 0h21v20h-21Z"/>'):
+            svg = f'<svg fill="black"><path d="M0 0H100V20H0Z"/>{detail}</svg>'
+            with self.subTest(detail=detail):
+                line, small = svg_to_stroke_dicts(svg)
+                self.assertLess(line["segments"][0]["points"][-1][0], 30)
+                points = small["segments"][0]["points"]
+                self.assertIn(len(points), (1, 2))
+                self.assertGreater(min(x for x, _ in points), 55)
+
     def test_small_svg_units_are_normalized_before_rounding(self):
         [stroke] = svg_to_stroke_dicts('<svg><path d="M0 0 L1e-8 0"/></svg>')
         self.assertEqual([s["to"] for s in stroke["segments"]], [[-60, 0], [60, 0]])
@@ -149,6 +160,22 @@ class SvgContourParserTests(unittest.TestCase):
         [stroke] = extract_svg_strokes('<svg><path d="m1 2 3-1a5 5 0 0110 0"/></svg>')
         self.assertEqual(stroke.segments[1]["to"], [4, 1])
         self.assertEqual(stroke.segments[-1]["points"][-1], [14, 1])
+
+    def test_arc_sampling_is_independent_of_source_units(self):
+        def drawing(radius, count):
+            arc = f'M-{radius} 0 A{radius} {radius} 0 0 1 {radius} 0 A{radius} {radius} 0 0 1 -{radius} 0'
+            icons = "".join(
+                f'<path transform="translate({3 * radius * (index % 10)} {3 * radius * (index // 10)})" d="{arc}"/>'
+                for index in range(count)
+            )
+            return svg_to_stroke_dicts(f'<svg fill="none" stroke="black">{icons}</svg>')
+
+        [circle] = drawing(.5, 1)
+        for arc in circle["segments"][1:]:
+            for a, b in zip(arc["points"], arc["points"][1:]):
+                midpoint = math.hypot((a[0] + b[0]) / 2, (a[1] + b[1]) / 2)
+                self.assertLess(480 * abs(1 - midpoint / 60), .75)
+        self.assertEqual(drawing(.5, 100), drawing(100, 100))
 
     def test_transparent_artboard_and_inherited_guides_do_not_affect_scale(self):
         svg = """<svg>

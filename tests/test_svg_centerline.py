@@ -3,10 +3,15 @@
 import unittest
 from itertools import product
 
-from presets.svg_centerline import _rasterize_shapes, _removable_pixels
+from presets.svg_centerline import _rasterize_shapes, _removable_pixels, _trace_skeleton, _untraced_dots
 
 
 class CenterlineTests(unittest.TestCase):
+    def test_isolated_short_edges_and_untraced_components_are_preserved(self):
+        self.assertEqual(_trace_skeleton({(0, 0), (1, 0)}), [[(0.5, 0.5), (1.5, 0.5)]])
+        rows = [0b1100011, 0b1100011, 0, 0b0110000]
+        self.assertEqual(_untraced_dots(rows, [[(.5, .5)]]), [[(6, 1)], [(5, 3.5)]])
+
     def test_all_eight_neighbor_patterns_in_both_phases(self):
         for neighbors in product((0, 1), repeat=8):
             n, ne, e, se, s, sw, w, nw = neighbors

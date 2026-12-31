@@ -58,6 +58,7 @@ def filled_shapes_to_centerlines(shapes: Sequence[FilledShape]) -> list[list[Poi
 
     skeleton = _thin_zhang_suen(filled)
     pixel_strokes = _trace_skeleton(skeleton)
+    pixel_strokes.extend(_untraced_dots(filled, pixel_strokes))
 
     def from_raster(point: Point) -> Point:
         return (
@@ -72,6 +73,49 @@ def filled_shapes_to_centerlines(shapes: Sequence[FilledShape]) -> list[list[Poi
             continue
         strokes.append([from_raster(point) for point in simplified])
     return strokes
+
+
+def _untraced_dots(filled: Sequence[int], strokes: Sequence[Sequence[Point]]) -> list[list[Point]]:
+    """Preserve isolated filled components that thin to an empty 2x2 block."""
+    # Flood from one point per chain, covering the original ink connected to
+    # that chain. What remains has no representation at all in the drawing.
+    remaining = [0, *filled, 0]
+
+    def consume(y: int, seed: int) -> Point:
+        pending = [(y, seed)]
+        top = bottom = y
+        left = right = seed.bit_length() - 1
+        while pending:
+            row, bits = pending.pop()
+            span = remaining[row] & bits
+            if not span:
+                continue
+            # Fill the horizontal run, then visit both adjacent rows with
+            # the same eight-neighbor connectivity as the skeleton tracer.
+            while True:
+                adjacent = span | (span >> 1) | (span << 1)
+                expanded = adjacent & remaining[row]
+                if expanded == span:
+                    break
+                span = expanded
+            remaining[row] ^= span
+            left = min(left, (span & -span).bit_length() - 1)
+            right = max(right, span.bit_length() - 1)
+            top, bottom = min(top, row), max(bottom, row)
+            for other in (row - 1, row + 1):
+                if adjacent & remaining[other]:
+                    pending.append((other, adjacent))
+        return (left + right + 1) / 2, (top + bottom - 1) / 2
+
+    for stroke in strokes:
+        x, y = stroke[0]
+        if remaining[int(y) + 1] & (1 << int(x)):
+            consume(int(y) + 1, 1 << int(x))
+    dots = []
+    for y in range(1, len(remaining) - 1):
+        while remaining[y]:
+            dots.append([consume(y, remaining[y] & -remaining[y])])
+    return dots
 
 
 def _rasterize_shapes(
@@ -249,7 +293,8 @@ def _trace_skeleton(pixels: set[tuple[int, int]]) -> list[list[Point]]:
             if edge in visited:
                 continue
             stroke = _trace_edge_chain(node, neighbor, adjacency, nodes, visited)
-            if _is_meaningful_chain(stroke):
+            isolated_pair = len(adjacency[node]) == len(adjacency[neighbor]) == 1
+            if isolated_pair or _is_meaningful_chain(stroke):
                 strokes.append([(x + 0.5, y + 0.5) for x, y in stroke])
 
     for pixel in sorted(pixels):

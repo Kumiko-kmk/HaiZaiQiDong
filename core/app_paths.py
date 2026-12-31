@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import filecmp
 import logging
 import os
 import shutil
@@ -99,9 +100,16 @@ def _backup_builtin(path: Path) -> None:
     if folder.resolve() != folder.parent.resolve() / folder.name:
         raise OSError("预设备份文件夹指向其他位置。")
     folder.mkdir(exist_ok=True)
+    prefix = path.stem[:64] + "-"
+    # A read-only file can survive a failed update. On the next launch reuse
+    # its previous copy only if the entire content still matches.
+    for previous in folder.glob("*.json"):
+        if (previous.name.startswith(prefix) and not previous.is_symlink()
+                and previous.is_file() and filecmp.cmp(path, previous, shallow=False)):
+            return
     with path.open("rb") as source:
         backup = tempfile.NamedTemporaryFile(
-            dir=folder, prefix=path.stem[:64] + "-", suffix=".json", delete=False,
+            dir=folder, prefix=prefix, suffix=".json", delete=False,
         )
         try:
             with backup:

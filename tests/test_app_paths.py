@@ -88,6 +88,29 @@ class FrozenPresetSyncTests(TestCase):
             self.assertEqual(path.read_bytes(), b"legacy")
             self.assertFalse(list((Path(directory) / "backups").glob("*.json")))
 
+    def test_retries_do_not_back_up_the_same_readonly_file_repeatedly(self):
+        with TemporaryDirectory() as directory:
+            bundle = Path(directory) / "bundle"
+            data = Path(directory) / "data"
+            bundle.mkdir()
+            data.mkdir()
+            path = data / "sts2_draft.json"
+            path.write_bytes(b"old")
+            (bundle / path.name).write_bytes(b"update")
+            with (
+                patch.object(app_paths, "bundled_presets_dir", return_value=bundle),
+                patch.object(Path, "replace", side_effect=PermissionError("locked")),
+            ):
+                for _ in range(5):
+                    with self.assertRaises(PermissionError):
+                        app_paths._sync_bundled_presets(data)
+                self.assertEqual(path.read_bytes(), b"old")
+                path.write_bytes(b"edited")
+                with self.assertRaises(PermissionError):
+                    app_paths._sync_bundled_presets(data)
+            backups = (Path(directory) / "backups").glob("*.json")
+            self.assertCountEqual([p.read_bytes() for p in backups], [b"old", b"edited"])
+
     def test_unchanged_builtin_is_left_untouched(self) -> None:
         with TemporaryDirectory() as directory:
             root = Path(directory)
