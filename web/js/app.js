@@ -58,7 +58,9 @@ function showPage(pageId) {
   });
   document.getElementById("toast").hidden = true;
   if (pageId === "canvas" && canvasEditor) {
-    requestAnimationFrame(() => canvasEditor.resize());
+    // Measure immediately so the first pointer event on a just-revealed
+    // canvas cannot be mapped with the previous window's dimensions.
+    canvasEditor.resize();
   }
 }
 
