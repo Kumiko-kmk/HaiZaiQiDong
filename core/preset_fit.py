@@ -2,8 +2,7 @@
 
 from __future__ import annotations
 
-from core.curves import flatten_stroke
-from core.geometry import FLATNESS_PX, MAX_FLATTEN_STEP_PX
+from core.curves.bounds import stroke_extrema
 from core.screen_metrics import ScreenSize, get_screen_size
 from presets.models import Preset
 
@@ -24,15 +23,10 @@ def preset_model_half_extents(preset: Preset) -> tuple[float, float]:
     max_x = 0.0
     max_y = 0.0
     for stroke in preset.strokes:
-        points = flatten_stroke(
-            stroke.segments,
-            FLATNESS_PX,
-            max_step_px=MAX_FLATTEN_STEP_PX,
-        )
-        for x, y in points:
+        for x, y in stroke_extrema(stroke.segments):
             max_x = max(max_x, abs(x))
             max_y = max(max_y, abs(y))
-    return max(max_x, 1e-6), max(max_y, 1e-6)
+    return max_x, max_y
 
 
 def fit_scale_for_preset(
@@ -45,7 +39,9 @@ def fit_scale_for_preset(
     target_w, target_h = landscape_target_box(screen_w, screen_h)
     if half_h > half_w:
         target_w, target_h = target_h, target_w
-    return min(target_w / (2.0 * half_w), target_h / (2.0 * half_h))
+    if max(half_w, half_h) < 1e-9:
+        return 1.0  # A single centered point needs no scaling.
+    return min(target_w / (2 * max(half_w, 1e-9)), target_h / (2 * max(half_h, 1e-9)))
 
 
 def fit_scale_for_screen(preset: Preset, screen_size: ScreenSize | None = None) -> float:

@@ -2,18 +2,42 @@ from __future__ import annotations
 
 import math
 import unittest
+from threading import Event
 
 from core.curves.segments import (
     CubicBezierSegment,
     LineSegment,
     MoveSegment,
+    PolylineSegment,
     QuadraticBezierSegment,
 )
-from core.draw_path import _point_to_chord_distance, iter_resampled_points, iter_stroke_points
+from core.draw_path import (
+    _point_to_chord_distance,
+    iter_resampled_points,
+    iter_stroke_points,
+    iter_stroke_screen_points,
+)
 from core.transform import TransformState
 
 
 class StreamingDrawPathTests(unittest.TestCase):
+    def test_long_polyline_can_be_interrupted_before_reading_the_next_vertex(self):
+        class GuardedPoints(tuple):
+            def __iter__(self):
+                yield self[0]
+                yield self[1]
+                raise AssertionError("stopped drawing must not expand the rest of the path")
+
+        stop = Event()
+        segment = PolylineSegment(GuardedPoints(((0, 0), (90, 0), (90, 90))))
+        stream = iter_stroke_screen_points(
+            [segment], (0, 0), TransformState(), 0.75, max_step_px=1, abort_event=stop,
+        )
+        self.assertEqual(next(stream), (0, 0))
+        self.assertEqual(next(stream), (1, 0))
+        stop.set()
+        self.assertIsNone(next(stream, None))
+
     def test_line_is_resampled_by_arc_length_and_keeps_endpoints(self) -> None:
         points = list(
             iter_stroke_points(

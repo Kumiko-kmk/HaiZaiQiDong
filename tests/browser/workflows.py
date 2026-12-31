@@ -13,6 +13,15 @@ from tests.support import write_preset
 
 
 class DesktopWorkflows(BrowserCase):
+    def test_curve_preview_preserves_geometry_at_small_and_large_scales(self):
+        previews = self.page.evaluate("""() => [0.001, 1, 10000].map(size =>
+          window.PresetPreview.buildPreviewSvg([{segments: [
+            {type: "move", to: [0, 0]},
+            {type: "quadraticBezier", c: [size, 0], to: [0, 0]},
+          ]}]))""")
+        self.assertEqual(len(set(previews)), 1)
+        self.assertIn("L42.00,24.00", previews[0])
+
     def test_settings_survive_a_new_view_without_local_storage(self):
         page = self.page
         self.navigate("settings")

@@ -983,6 +983,11 @@ input:focus-visible {
   max-height: 100%;
 }
 
+.preview-unavailable {
+  color: var(--text-muted);
+  font-size: 10px;
+}
+
 .card3d__img {
   position: relative;
   z-index: 1;

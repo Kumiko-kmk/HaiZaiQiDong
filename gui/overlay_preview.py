@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import tkinter as tk
 from typing import Optional, Tuple
 
@@ -107,7 +108,8 @@ class OverlayPreview:
         center = (self._half_extent, self._half_extent)
         for stroke in self._preset.strokes:
             local_points = build_stroke_screen_points(
-                stroke.segments, center, self._transform, self._flatness_px
+                stroke.segments, center, self._transform, self._flatness_px,
+                max_step_px=math.inf,
             )
             if len(local_points) >= 2:
                 flat = [coord for point in local_points for coord in point]

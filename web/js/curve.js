@@ -67,7 +67,8 @@ function flattenParametric(evaluate, tStart, tEnd, flatnessPx, maxStepPx, depth 
   const mid = evaluate(midT);
   const sagitta = chordHeight(mid, start, end);
   const span = distance(start, end);
-  if (depth >= MAX_DEPTH || (sagitta <= flatnessPx && span <= maxStepPx)) {
+  if (depth >= MAX_DEPTH ||
+      (Math.abs(tEnd - tStart) <= Math.PI / 2 && sagitta <= flatnessPx && span <= maxStepPx)) {
     return [start, end];
   }
   const left = flattenParametric(evaluate, tStart, midT, flatnessPx, maxStepPx, depth + 1);
@@ -78,8 +79,8 @@ function flattenParametric(evaluate, tStart, tEnd, flatnessPx, maxStepPx, depth 
 function flattenArc(segment, flatnessPx, maxStepPx) {
   const [cx, cy] = segment.center;
   const r = segment.radius;
-  let startRad = (segment.startAngle * Math.PI) / 180;
-  let endRad = (segment.endAngle * Math.PI) / 180;
+  const startRad = (segment.startAngle % 360) * Math.PI / 180;
+  let endRad = startRad + (segment.endAngle - segment.startAngle) * Math.PI / 180;
   if (segment.closed && Math.abs(segment.endAngle - segment.startAngle) >= 359.9) {
     endRad = startRad + 2 * Math.PI;
   } else if (endRad < startRad) {
@@ -96,11 +97,11 @@ function flattenArc(segment, flatnessPx, maxStepPx) {
 
 function flattenEllipse(segment, flatnessPx, maxStepPx) {
   const [cx, cy] = segment.center;
-  const rot = (segment.rotation * Math.PI) / 180;
+  const rot = (segment.rotation % 360) * Math.PI / 180;
   const cosR = Math.cos(rot);
   const sinR = Math.sin(rot);
-  let startRad = (segment.startAngle * Math.PI) / 180;
-  let endRad = (segment.endAngle * Math.PI) / 180;
+  const startRad = (segment.startAngle % 360) * Math.PI / 180;
+  let endRad = startRad + (segment.endAngle - segment.startAngle) * Math.PI / 180;
   if (endRad < startRad) endRad += 2 * Math.PI;
   return flattenParametric(
     (angle) => {
@@ -198,7 +199,8 @@ function flattenSegment(segment, pen, flatnessPx, maxStepPx, includeStart) {
   return [];
 }
 
-function flattenStroke(segments, flatnessPx = PREVIEW_FLATNESS_PX, maxStepPx = PREVIEW_MAX_STEP_PX) {
+function flattenStroke(segments, flatnessPx = PREVIEW_FLATNESS_PX,
+                       maxStepPx = PREVIEW_MAX_STEP_PX, limit = Infinity) {
   if (!segments || !segments.length) return [];
 
   const dense = [];
@@ -219,22 +221,51 @@ function flattenStroke(segments, flatnessPx = PREVIEW_FLATNESS_PX, maxStepPx = P
     if (!points.length) continue;
 
     appendPoints(dense, points);
+    if (dense.length > limit) throw new Error("采样点过多，请适当简化后重试。");
     pen = dense[dense.length - 1];
   }
   return dense;
 }
 
-function flattenStrokes(strokes, flatnessPx = PREVIEW_FLATNESS_PX, maxStepPx = PREVIEW_MAX_STEP_PX) {
+function flattenStrokes(strokes, flatnessPx = PREVIEW_FLATNESS_PX,
+                        maxStepPx = PREVIEW_MAX_STEP_PX, limit = Infinity) {
   const result = [];
   for (const stroke of strokes || []) {
     const segments = normalizeStroke(stroke);
-    const points = flattenStroke(segments, flatnessPx, maxStepPx);
+    const points = flattenStroke(segments, flatnessPx, maxStepPx, limit);
+    limit -= points.length;
+    if (limit < 0) throw new Error("采样点过多，请适当简化后重试。");
     if (points.length) result.push(points);
   }
   return result;
 }
 
+// A drawing may use millimetres or huge SVG user units. Estimate a visible
+// tolerance from its control box, independent of the input coordinate scale.
+function flattenForDisplay(strokes, limit) {
+  let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+  const add = ([x, y], radius = 0) => {
+    minX = Math.min(minX, x - radius);
+    maxX = Math.max(maxX, x + radius);
+    minY = Math.min(minY, y - radius);
+    maxY = Math.max(maxY, y + radius);
+  };
+  for (const stroke of strokes) {
+    for (const segment of normalizeStroke(stroke)) {
+      for (const key of ["to", "c", "c1", "c2"]) {
+        if (segment[key]) add(segment[key]);
+      }
+      if (segment.center) add(segment.center, segment.radius ?? Math.max(segment.rx, segment.ry));
+      if (segment.points) for (const point of segment.points) add(point);
+    }
+  }
+  const tolerance = Math.max(1e-9, (maxX - minX) / 1024, (maxY - minY) / 1024);
+  // Straight segments need no intermediate samples for Canvas or SVG display.
+  return flattenStrokes(strokes, tolerance, Infinity, limit);
+}
+
 window.CurveEngine = {
+  flattenForDisplay,
   flattenStroke,
   flattenStrokes,
   PREVIEW_FLATNESS_PX,

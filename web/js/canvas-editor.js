@@ -137,7 +137,7 @@ class CanvasPresetEditor {
       throw new Error("画布尚未就绪，请稍后重试。");
     }
 
-    const denseStrokes = window.CurveEngine.flattenStrokes(strokes, undefined, Infinity);
+    const denseStrokes = window.CurveEngine.flattenForDisplay(strokes, MAX_CANVAS_POINTS);
     if (!denseStrokes.length) throw new Error("SVG 中没有可显示的轮廓。");
     if (denseStrokes.length > MAX_CANVAS_STROKES) throw new Error("SVG 轮廓数量过多，不能超过 1024 笔。");
 

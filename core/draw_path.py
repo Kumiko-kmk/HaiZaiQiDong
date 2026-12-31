@@ -8,7 +8,7 @@ from typing import Iterable, Iterator, List, Sequence
 
 from core.curves import flatten_stroke
 from core.curves.flatten import flatten_segment
-from core.curves.segments import CurveSegment, MoveSegment
+from core.curves.segments import CurveSegment, MoveSegment, PolylineSegment
 from core.geometry import MAX_FLATTEN_STEP_PX
 from core.pixel_path import Pixel, build_pixel_path
 from core.preset_fit import MAX_ZOOM, fit_scale_for_screen
@@ -55,6 +55,24 @@ def build_stroke_screen_points(
     return to_screen_points(dense, anchor, transform)
 
 
+def _polyline_points(
+    points: Sequence[Point], pen: Point | None, max_step: float,
+) -> Iterator[Point]:
+    """Subdivide lazily so long canvas strokes can be cancelled immediately."""
+    for point in points:
+        if pen is not None:
+            distance = math.dist(pen, point)
+            steps = math.ceil(distance / max_step)
+            for index in range(1, steps):
+                fraction = index / steps
+                yield (
+                    pen[0] + (point[0] - pen[0]) * fraction,
+                    pen[1] + (point[1] - pen[1]) * fraction,
+                )
+        yield point
+        pen = point
+
+
 def iter_stroke_screen_points(
     segments: Sequence[CurveSegment],
     anchor: Point,
@@ -83,6 +101,10 @@ def iter_stroke_screen_points(
             if emitted:
                 continue
             model_points = [segment.to]
+        elif isinstance(segment, PolylineSegment):
+            model_points = _polyline_points(segment.points, pen, model_max_step)
+            if segment.points:
+                pen = segment.points[-1]
         else:
             model_points = flatten_segment(
                 segment,
@@ -312,6 +334,7 @@ def preview_half_extent(
             anchor,
             transform,
             flatness_px,
+            max_step_px=math.inf,
         ):
             extent = math.hypot(x - ax, y - ay) if any_rotation else max(abs(x - ax), abs(y - ay))
             half_extent = max(half_extent, extent)

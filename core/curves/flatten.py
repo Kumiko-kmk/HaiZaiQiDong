@@ -124,7 +124,11 @@ def _flatten_parametric(
     mid = evaluate(mid_t)
     sagitta = _chord_height(mid, start, end)
     span = _distance(start, end)
-    if depth >= _MAX_DEPTH or (sagitta <= flatness_px and span <= max_step_px):
+    # Quarter turns keep the midpoint test from missing a thin ellipse when
+    # its start, midpoint and end lie next to one another on the short axis.
+    if depth >= _MAX_DEPTH or (
+        abs(t_end - t_start) <= math.pi / 2 and sagitta <= flatness_px and span <= max_step_px
+    ):
         return [start, end]
     left = _flatten_parametric(
         evaluate, t_start, mid_t, flatness_px=flatness_px, max_step_px=max_step_px, depth=depth + 1
@@ -136,8 +140,8 @@ def _flatten_parametric(
 
 
 def _arc_angles(segment: ArcSegment) -> tuple[float, float]:
-    start_rad = math.radians(segment.start_angle)
-    end_rad = math.radians(segment.end_angle)
+    start_rad = math.radians(segment.start_angle % 360)
+    end_rad = start_rad + math.radians(segment.end_angle - segment.start_angle)
     if segment.closed and abs(segment.end_angle - segment.start_angle) >= 359.9:
         end_rad = start_rad + 2.0 * math.pi
     elif end_rad < start_rad:
@@ -174,11 +178,11 @@ def _flatten_ellipse(
     max_step_px: float,
 ) -> List[Point]:
     cx, cy = segment.center
-    rot = math.radians(segment.rotation)
+    rot = math.radians(segment.rotation % 360)
     cos_r = math.cos(rot)
     sin_r = math.sin(rot)
-    start_rad = math.radians(segment.start_angle)
-    end_rad = math.radians(segment.end_angle)
+    start_rad = math.radians(segment.start_angle % 360)
+    end_rad = start_rad + math.radians(segment.end_angle - segment.start_angle)
     if end_rad < start_rad:
         end_rad += 2.0 * math.pi
 
