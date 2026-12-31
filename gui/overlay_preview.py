@@ -2,14 +2,14 @@
 
 from __future__ import annotations
 
-import math
 import tkinter as tk
 from typing import Optional, Tuple
 
-from core.draw_path import build_stroke_screen_points, preview_max_half_extent
+from core.draw_path import preview_max_half_extent
 from core.geometry import FLATNESS_PX
-from core.transform import TransformState
-from presets.models import Preset
+from core.preset_fit import MAX_ZOOM
+from core.transform import SCALE_EPSILON, TransformState, to_screen_points
+from presets.models import Preset, preview_paths
 
 Point = Tuple[float, float]
 
@@ -21,6 +21,7 @@ class OverlayPreview:
         self._canvas: Optional[tk.Canvas] = None
         self._visible = False
         self._preset: Optional[Preset] = None
+        self._paths: list[list[Point]] = []
         self._transform = TransformState()
         self._half_extent = 120
         self._last_anchor: Point = (0.0, 0.0)
@@ -28,6 +29,8 @@ class OverlayPreview:
         self._stroke_color = "#00AAFF"
 
     def show(self, preset: Preset, transform: TransformState, anchor: Point = (0.0, 0.0)) -> None:
+        tolerance = self._flatness_px / max(transform.fit_scale * MAX_ZOOM, SCALE_EPSILON)
+        self._paths = preview_paths(preset.strokes, tolerance)
         self._preset = preset
         self._transform = transform
         self._half_extent = preview_max_half_extent(
@@ -106,11 +109,8 @@ class OverlayPreview:
         # The canvas moves with the cursor. Its pixels depend only on the
         # preset, transform and color, never on the desktop coordinates.
         center = (self._half_extent, self._half_extent)
-        for stroke in self._preset.strokes:
-            local_points = build_stroke_screen_points(
-                stroke.segments, center, self._transform, self._flatness_px,
-                max_step_px=math.inf,
-            )
+        for path in self._paths:
+            local_points = to_screen_points(path, center, self._transform)
             if len(local_points) >= 2:
                 flat = [coord for point in local_points for coord in point]
                 self._canvas.create_line(*flat, fill=self._stroke_color, width=2)

@@ -14,6 +14,16 @@ from tests.support import write_preset
 
 
 class DesktopWorkflows(BrowserCase):
+    def test_curve_renderer_keeps_partial_ellipse_tips_and_arc_starts(self):
+        extents = self.page.evaluate("""() => [0, -20, 340].map(startAngle => {
+          const points = window.CurveEngine.flattenStroke([
+            {type: "move", to: [0, 0]},
+            {type: "ellipse", center: [0, 0], rx: 100, ry: 0.1, startAngle, endAngle: 70}
+          ], 0.75, Infinity);
+          return Math.max(...points.map(p => p[0]));
+        })""")
+        self.assertEqual(extents, [100, 100, 100])
+
     def test_curve_preview_preserves_geometry_at_small_and_large_scales(self):
         previews = self.page.evaluate("""() => [0.001, 1, 10000].map(size =>
           window.PresetPreview.buildPreviewSvg([{segments: [

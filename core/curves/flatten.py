@@ -21,6 +21,13 @@ _EPS = 1e-9
 _MAX_DEPTH = 24
 
 
+class PreviewTooComplex(ValueError):
+    """The source fits on disk but its expanded preview exceeds the point limit."""
+
+    def __init__(self) -> None:
+        super().__init__("曲线展开后采样点过多，请简化图案或减少重复的曲线。")
+
+
 def _distance(a: Point, b: Point) -> float:
     return math.hypot(b[0] - a[0], b[1] - a[1])
 
@@ -124,11 +131,7 @@ def _flatten_parametric(
     mid = evaluate(mid_t)
     sagitta = _chord_height(mid, start, end)
     span = _distance(start, end)
-    # Quarter turns keep the midpoint test from missing a thin ellipse when
-    # its start, midpoint and end lie next to one another on the short axis.
-    if depth >= _MAX_DEPTH or (
-        abs(t_end - t_start) <= math.pi / 2 and sagitta <= flatness_px and span <= max_step_px
-    ):
+    if depth >= _MAX_DEPTH or (sagitta <= flatness_px and span <= max_step_px):
         return [start, end]
     left = _flatten_parametric(
         evaluate, t_start, mid_t, flatness_px=flatness_px, max_step_px=max_step_px, depth=depth + 1
@@ -137,6 +140,28 @@ def _flatten_parametric(
         evaluate, mid_t, t_end, flatness_px=flatness_px, max_step_px=max_step_px, depth=depth + 1
     )
     return left[:-1] + right
+
+
+def _flatten_quadrants(
+    evaluate: Callable[[float], Point],
+    start: float,
+    end: float,
+    *,
+    flatness_px: float,
+    max_step_px: float,
+) -> List[Point]:
+    # Split at actual axis extrema before testing the sagitta. Even a short
+    # sweep across a thin ellipse's tip can double back past both endpoints.
+    quarter = math.pi / 2
+    result = [evaluate(start)]
+    boundaries = range(math.floor(start / quarter) + 1, math.ceil(end / quarter))
+    for stop in [*(i * quarter for i in boundaries), end]:
+        points = _flatten_parametric(
+            evaluate, start, stop, flatness_px=flatness_px, max_step_px=max_step_px,
+        )
+        result.extend(points[1:])
+        start = stop
+    return result
 
 
 def _arc_angles(segment: ArcSegment) -> tuple[float, float]:
@@ -162,7 +187,7 @@ def _flatten_arc(
     def evaluate(angle: float) -> Point:
         return cx + r * math.cos(angle), cy + r * math.sin(angle)
 
-    return _flatten_parametric(
+    return _flatten_quadrants(
         evaluate,
         start_rad,
         end_rad,
@@ -193,7 +218,7 @@ def _flatten_ellipse(
         y = cy + lx * sin_r + ly * cos_r
         return x, y
 
-    return _flatten_parametric(
+    return _flatten_quadrants(
         evaluate,
         start_rad,
         end_rad,
@@ -241,8 +266,14 @@ def flatten_segment(
             _append_points(out, edge[1:])
         return out
 
-    if isinstance(segment, ArcSegment):
-        flattened = _flatten_arc(segment, flatness_px=flatness_px, max_step_px=max_step_px)
+    if isinstance(segment, (ArcSegment, EllipseSegment)):
+        flatten = _flatten_arc if isinstance(segment, ArcSegment) else _flatten_ellipse
+        flattened = flatten(segment, flatness_px=flatness_px, max_step_px=max_step_px)
+        if pen is not None and _distance(pen, flattened[0]) > _EPS:
+            # An arc defines its own start, unlike a Bezier. Preserve the
+            # connector in both the sparse preview and the dense mouse path.
+            connector = _subdivide_line(pen, flattened[0], max_step_px)
+            flattened = connector[:-1] + flattened
         return flattened if include_start else flattened[1:]
 
     if isinstance(segment, CubicBezierSegment):
@@ -270,10 +301,6 @@ def flatten_segment(
         )
         return flattened if include_start else flattened[1:]
 
-    if isinstance(segment, EllipseSegment):
-        flattened = _flatten_ellipse(segment, flatness_px=flatness_px, max_step_px=max_step_px)
-        return flattened if include_start else flattened[1:]
-
     raise TypeError(f"Unsupported segment: {type(segment)!r}")
 
 
@@ -282,6 +309,7 @@ def flatten_stroke(
     flatness_px: float,
     *,
     max_step_px: float,
+    point_limit: int | None = None,
 ) -> List[Point]:
     if flatness_px <= 0:
         raise ValueError("flatness_px must be positive")
@@ -315,6 +343,8 @@ def flatten_stroke(
             dense.extend(points[1:])
         else:
             dense.extend(points)
+        if point_limit is not None and len(dense) > point_limit:
+            raise PreviewTooComplex()
         pen = dense[-1]
 
     return dense

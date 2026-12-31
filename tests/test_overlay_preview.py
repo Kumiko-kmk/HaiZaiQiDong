@@ -1,16 +1,32 @@
 from __future__ import annotations
 
+import queue
 import sys
 import unittest
-from unittest.mock import Mock
+from concurrent.futures import Future, TimeoutError as FutureTimeoutError
+from unittest.mock import Mock, patch
 
 from core.draw_path import preview_max_half_extent
 from core.transform import TransformState
+from gui.overlay_bridge import OverlayBridge
 from gui.overlay_preview import OverlayPreview
 from tests.support import make_preset
 
 
 class OverlayPreviewColorTests(unittest.TestCase):
+    def test_queued_display_is_discarded_when_show_times_out(self):
+        bridge = object.__new__(OverlayBridge)
+        bridge._ready = Mock()
+        bridge._thread = Mock()
+        bridge._stopping = Mock()
+        bridge._stopping.is_set.return_value = False
+        bridge._jobs = queue.SimpleQueue()
+        with patch.object(Future, "result", side_effect=FutureTimeoutError), self.assertRaises(FutureTimeoutError):
+            bridge.show(make_preset(), TransformState(), (10, 30))
+        overlay = Mock()
+        bridge._jobs.get_nowait()(overlay)
+        overlay.show.assert_not_called()
+
     def test_visible_preview_redraws_when_color_changes(self) -> None:
         preview = object.__new__(OverlayPreview)
         preview._visible = True

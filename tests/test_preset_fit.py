@@ -3,7 +3,9 @@ from __future__ import annotations
 import math
 import unittest
 
-from core.draw_path import build_stroke_screen_points
+from core.draw_path import (
+    build_stroke_screen_points, iter_stroke_screen_points, max_screen_gap, preview_max_half_extent,
+)
 from core.preset_fit import fit_scale_for_preset, preset_model_half_extents
 from core.transform import TransformState
 from presets.models import Preset
@@ -37,6 +39,28 @@ def rectangle_preset(preset_id: str, width: float, height: float) -> Preset:
 
 
 class PresetFitTests(unittest.TestCase):
+    def test_preview_and_draw_keep_disjoint_arc_starts_and_thin_ellipse_turns(self):
+        for angles, move in [((0, 90), True), ((-20, 70), False), ((340, 70), True)]:
+            for curve in [dict(type="ellipse", rx=100, ry=0.1), dict(type="arc", radius=100)]:
+                with self.subTest(angles=angles, move=move, curve=curve):
+                    parts = [{"type": "move", "to": [0, 0]}] if move else []
+                    parts.append(dict(curve, center=[0, 0], startAngle=angles[0], endAngle=angles[1]))
+                    preset = Preset.from_dict({"id": "tip", "strokes": [{"segments": parts}]})
+                    scale = fit_scale_for_preset(preset, 1920, 1080)
+                    args = (preset.strokes[0].segments, (0, 0), TransformState.with_scale(scale), 0.75)
+                    preview = build_stroke_screen_points(*args, max_step_px=math.inf)
+                    actual = list(iter_stroke_screen_points(*args))
+                    self.assertAlmostEqual(max(x for x, _ in preview), 100 * scale)
+                    self.assertAlmostEqual(max(x for x, _ in actual), 100 * scale)
+                    self.assertLessEqual(max_screen_gap(actual), 8.000001)
+                    self.assertGreaterEqual(preview_max_half_extent(preset, .75, fit_scale=scale), 200 * scale)
+
+    def test_small_repeated_arcs_cannot_expand_into_an_unbounded_preview(self):
+        for size in (0.00001, 1):
+            segment = {"type": "arc", "center": [0, 0], "radius": size}
+            with self.assertRaisesRegex(ValueError, "采样点过多"):
+                Preset.from_dict({"id": "repeat", "strokes": [{"segments": [segment] * 7000}]})
+
     def test_small_bezier_loops_are_not_mistaken_for_a_single_dot(self):
         for size in (0.001, 0.1, 1, 10000):
             for segment, amplitude in (

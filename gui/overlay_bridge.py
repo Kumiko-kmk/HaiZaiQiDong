@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 import queue
 import threading
-from concurrent.futures import Future
+from concurrent.futures import Future, TimeoutError as FutureTimeoutError
 from dataclasses import replace
 from typing import Callable
 
@@ -15,6 +15,7 @@ ensure_tcl_tk_env()
 
 import tkinter as tk
 
+from core.curves.flatten import PreviewTooComplex
 from core.transform import TransformState
 from gui.overlay_preview import OverlayPreview, Point
 from presets.models import Preset
@@ -75,8 +76,12 @@ class OverlayBridge:
         shown: Future[None] = Future()
 
         def display(overlay: OverlayPreview) -> None:
+            if not shown.set_running_or_notify_cancel():
+                return
             try:
                 overlay.show(preset, replace(transform), anchor)
+            except PreviewTooComplex:
+                shown.set_exception(PreviewTooComplex())
             except Exception as exc:
                 _LOG.exception("Failed to show Tk preview")
                 # Do not transfer a traceback retaining Tk widgets to the caller.
@@ -85,7 +90,12 @@ class OverlayBridge:
                 shown.set_result(None)
 
         self._jobs.put(display)
-        shown.result(timeout=3)
+        try:
+            shown.result(timeout=3)
+        except FutureTimeoutError:
+            if not shown.cancel():
+                self.hide()
+            raise
 
     def hide(self) -> None:
         self._jobs.put(OverlayPreview.hide)

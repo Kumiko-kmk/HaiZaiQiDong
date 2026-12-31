@@ -7,6 +7,8 @@ import re
 from dataclasses import dataclass
 from typing import List, Tuple
 
+from core.curves.bounds import stroke_extrema
+from core.curves.flatten import PreviewTooComplex, flatten_stroke
 from core.curves.segments import (
     ArcSegment,
     CubicBezierSegment,
@@ -148,6 +150,19 @@ class Stroke:
         return cls(segments=(PolylineSegment(points=tuple(points)),))
 
 
+def preview_paths(strokes: list[Stroke], flatness: float) -> list[list[Point]]:
+    """Limit tessellated points across the entire drawing, including repeated arcs."""
+    remaining = MAX_CANVAS_POINTS
+    paths = []
+    for stroke in strokes:
+        if remaining <= 0:
+            raise PreviewTooComplex()
+        path = flatten_stroke(stroke.segments, flatness, max_step_px=math.inf, point_limit=remaining)
+        remaining -= len(path)
+        paths.append(path)
+    return paths
+
+
 @dataclass(frozen=True)
 class Preset:
     id: str
@@ -188,6 +203,12 @@ class Preset:
                 if (len(strokes) > MAX_CANVAS_STROKES or point_count > MAX_CANVAS_POINTS
                         or path_length > _MAX_PATH_LENGTH):
                     raise ValueError("预设过于复杂，请简化笔画或缩小坐标范围。")
+        if any(isinstance(seg, (ArcSegment, EllipseSegment, QuadraticBezierSegment, CubicBezierSegment))
+               for stroke in strokes for seg in stroke.segments):
+            # Validate at a standard display size, independent of the units in
+            # the file. The overlay also checks its actual maximum zoom.
+            extent = max(max(abs(x), abs(y)) for s in strokes for x, y in stroke_extrema(s.segments))
+            preview_paths(strokes, max(extent / 1024, 1e-12))
         version = int(data.get("version", 1))
         description = _checked_text(data.get("description", ""))
 

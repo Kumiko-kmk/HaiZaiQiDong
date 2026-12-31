@@ -67,13 +67,27 @@ function flattenParametric(evaluate, tStart, tEnd, flatnessPx, maxStepPx, depth 
   const mid = evaluate(midT);
   const sagitta = chordHeight(mid, start, end);
   const span = distance(start, end);
-  if (depth >= MAX_DEPTH ||
-      (Math.abs(tEnd - tStart) <= Math.PI / 2 && sagitta <= flatnessPx && span <= maxStepPx)) {
+  if (depth >= MAX_DEPTH || (sagitta <= flatnessPx && span <= maxStepPx)) {
     return [start, end];
   }
   const left = flattenParametric(evaluate, tStart, midT, flatnessPx, maxStepPx, depth + 1);
   const right = flattenParametric(evaluate, midT, tEnd, flatnessPx, maxStepPx, depth + 1);
   return left.slice(0, -1).concat(right);
+}
+
+function flattenQuadrants(evaluate, start, end, flatnessPx, maxStepPx) {
+  const quarter = Math.PI / 2;
+  const points = [evaluate(start)];
+  const last = Math.ceil(end / quarter);
+  const stops = [];
+  for (let i = Math.floor(start / quarter) + 1; i < last; i++) stops.push(i * quarter);
+  stops.push(end);
+  for (const stop of stops) {
+    const part = flattenParametric(evaluate, start, stop, flatnessPx, maxStepPx);
+    for (let i = 1; i < part.length; i++) points.push(part[i]);
+    start = stop;
+  }
+  return points;
 }
 
 function flattenArc(segment, flatnessPx, maxStepPx) {
@@ -86,7 +100,7 @@ function flattenArc(segment, flatnessPx, maxStepPx) {
   } else if (endRad < startRad) {
     endRad += 2 * Math.PI;
   }
-  return flattenParametric(
+  return flattenQuadrants(
     (angle) => [cx + r * Math.cos(angle), cy + r * Math.sin(angle)],
     startRad,
     endRad,
@@ -103,7 +117,7 @@ function flattenEllipse(segment, flatnessPx, maxStepPx) {
   const startRad = (segment.startAngle % 360) * Math.PI / 180;
   let endRad = startRad + (segment.endAngle - segment.startAngle) * Math.PI / 180;
   if (endRad < startRad) endRad += 2 * Math.PI;
-  return flattenParametric(
+  return flattenQuadrants(
     (angle) => {
       const lx = segment.rx * Math.cos(angle);
       const ly = segment.ry * Math.sin(angle);
@@ -180,8 +194,13 @@ function flattenSegment(segment, pen, flatnessPx, maxStepPx, includeStart) {
     }
     return out;
   }
-  if (segment.type === "arc") {
-    const flattened = flattenArc(segment, flatnessPx, maxStepPx);
+  if (segment.type === "arc" || segment.type === "ellipse") {
+    const flatten = segment.type === "arc" ? flattenArc : flattenEllipse;
+    let flattened = flatten(segment, flatnessPx, maxStepPx);
+    if (pen && distance(pen, flattened[0]) > EPS) {
+      const connector = subdivideLine(pen, flattened[0], maxStepPx);
+      flattened = connector.slice(0, -1).concat(flattened);
+    }
     return includeStart ? flattened : flattened.slice(1);
   }
   if (segment.type === "cubicBezier") {
@@ -190,10 +209,6 @@ function flattenSegment(segment, pen, flatnessPx, maxStepPx, includeStart) {
   }
   if (segment.type === "quadraticBezier") {
     const flattened = flattenQuadratic(pen, segment.c, segment.to, flatnessPx, maxStepPx);
-    return includeStart ? flattened : flattened.slice(1);
-  }
-  if (segment.type === "ellipse") {
-    const flattened = flattenEllipse(segment, flatnessPx, maxStepPx);
     return includeStart ? flattened : flattened.slice(1);
   }
   return [];

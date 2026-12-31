@@ -11,6 +11,7 @@ from functools import partial, wraps
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
+from core.curves.flatten import PreviewTooComplex
 from core.draw_controller import DrawController, DrawResult, DrawSession
 from core.input_router import InputRouter
 from core.app_paths import bundle_root, history_log_path
@@ -461,6 +462,10 @@ class AppService:
             return self._build_state(message="请先选择简笔画预设。")
         try:
             self.overlay_bridge.show(self.selected_preset, self.transform, self.router.position)
+        except PreviewTooComplex as exc:
+            self.overlay_bridge.hide()
+            self.app_state = AppState.IDLE
+            return self._session_state(str(exc))
         except Exception:
             _LOG.exception("Unable to display drawing preview")
             self.overlay_bridge.hide()

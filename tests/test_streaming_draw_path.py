@@ -95,6 +95,10 @@ class StreamingDrawPathTests(unittest.TestCase):
         points = list(iter_resampled_points([(0, 0), (0, 0), (2, 0), (2, 0)], 3.0))
         self.assertEqual(points, [(0, 0), (2, 0)])
 
+    def test_resampler_keeps_collinear_turnarounds(self):
+        points = list(iter_resampled_points([(0, 0), (5, 0), (1, 0)], 10))
+        self.assertIn((5, 0), points)
+
     def test_resampler_keeps_corner_error_within_one_pixel(self) -> None:
         points = list(iter_resampled_points([(0, 0), (1.5, 1.5), (3, 0)], 3.0))
         error = min(
