@@ -2,12 +2,14 @@
 
 const CANVAS_ERASER_RADIUS = 11;
 const MAX_CANVAS_STROKES = 1024;
+const MAX_CANVAS_POINTS = 50000;
 const CANVAS_HISTORY_LIMIT = 30;
 const CANVAS_HISTORY_POINT_LIMIT = 200000;
 
 class CanvasPresetEditor {
-  constructor(canvas) {
+  constructor(canvas, onWarning = () => {}) {
     this.canvas = canvas;
+    this.onWarning = onWarning;
     this.context = canvas.getContext("2d");
     this.strokes = [];
     this.activeStroke = null;
@@ -19,6 +21,9 @@ class CanvasPresetEditor {
     this.historyChangeListener = null;
     this.tool = "draw";
     this.suggestedName = "";
+    this.editingPresetId = null;
+    this.documentSize = null;
+    this.redrawPending = false;
     this.cssWidth = 0;
     this.cssHeight = 0;
     this.pixelRatio = 1;
@@ -34,10 +39,18 @@ class CanvasPresetEditor {
   }
 
   resize() {
-    const rect = this.canvas.getBoundingClientRect();
-    const width = Math.max(0, rect.width);
-    const height = Math.max(0, rect.height);
+    const rect = this.canvas.parentElement.getBoundingClientRect();
+    let { width, height } = rect;
     if (width < 1 || height < 1) return;
+    // Keep the original aspect ratio across window/DPI changes. Resizing
+    // never mutates stored points or the dimensions used when saving.
+    if (this.documentSize) {
+      const scale = Math.min(width / this.documentSize.width, height / this.documentSize.height);
+      width = this.documentSize.width * scale;
+      height = this.documentSize.height * scale;
+    }
+    this.canvas.style.width = `${width}px`;
+    this.canvas.style.height = `${height}px`;
     const ratio = Math.max(1, window.devicePixelRatio || 1);
     const pixelWidth = Math.max(1, Math.round(width * ratio));
     const pixelHeight = Math.max(1, Math.round(height * ratio));
@@ -45,7 +58,8 @@ class CanvasPresetEditor {
       this.canvas.width === pixelWidth &&
       this.canvas.height === pixelHeight &&
       this.cssWidth === width &&
-      this.cssHeight === height
+      this.cssHeight === height &&
+      this.pixelRatio === ratio
     ) return;
     this.cssWidth = width;
     this.cssHeight = height;
@@ -93,23 +107,37 @@ class CanvasPresetEditor {
 
   clear() {
     this._cancelPointerInteraction();
-    this.strokes = [];
-    this.suggestedName = "";
+    if (!this.hasDrawing() && !this.editingPresetId) return;
+    const previous = this._createSnapshot();
+    this._clearDocument();
+    this._recordHistory(previous);
+  }
+
+  reset() {
+    this._cancelPointerInteraction();
+    this._clearDocument();
     this.undoStack = [];
     this.redoStack = [];
-    this.historyTransaction = null;
     this._emitHistoryChanged();
+  }
+
+  _clearDocument() {
+    this.strokes = [];
+    this.suggestedName = "";
+    this.editingPresetId = null;
+    this.documentSize = null;
+    this.resize();
     this._redraw();
   }
 
-  loadPresetStrokes(strokes, suggestedName = "", resetHistory = false) {
+  loadPresetStrokes(strokes, suggestedName = "", resetHistory = false, presetId = null) {
     if (!Array.isArray(strokes)) throw new Error("SVG 轮廓数据无效。");
     this.resize();
     if (this.cssWidth < 1 || this.cssHeight < 1) {
       throw new Error("画布尚未就绪，请稍后重试。");
     }
 
-    const denseStrokes = window.CurveEngine.flattenStrokes(strokes);
+    const denseStrokes = window.CurveEngine.flattenStrokes(strokes, undefined, Infinity);
     if (!denseStrokes.length) throw new Error("SVG 中没有可显示的轮廓。");
     if (denseStrokes.length > MAX_CANVAS_STROKES) throw new Error("SVG 轮廓数量过多，不能超过 1024 笔。");
 
@@ -126,7 +154,7 @@ class CanvasPresetEditor {
           throw new Error("SVG 包含无效坐标。");
         }
         pointCount += 1;
-        if (pointCount > 50000) throw new Error("SVG 采样点过多，请适当简化后重试。");
+        if (pointCount > MAX_CANVAS_POINTS) throw new Error("采样点过多，请适当简化后重试。");
         return [Number(point[0]), Number(point[1])];
       });
       if (!clean.length) throw new Error("SVG 轮廓数据无效。");
@@ -145,8 +173,10 @@ class CanvasPresetEditor {
     const centerX = (minX + maxX) / 2;
     const centerY = (minY + maxY) / 2;
     const padding = 0.08;
-    const availableWidth = this.cssWidth * (1 - padding * 2);
-    const availableHeight = this.cssHeight * (1 - padding * 2);
+    const { width, height } = this.canvas.parentElement.getBoundingClientRect();
+    if (width < 1 || height < 1) throw new Error("画布尚未就绪，请稍后重试。");
+    const availableWidth = width * (1 - padding * 2);
+    const availableHeight = height * (1 - padding * 2);
     const scale = drawingWidth > 1e-9 || drawingHeight > 1e-9
       ? Math.min(
         drawingWidth > 1e-9 ? availableWidth / drawingWidth : Infinity,
@@ -155,12 +185,15 @@ class CanvasPresetEditor {
       : 1;
 
     const nextStrokes = cleanStrokes.map((stroke) => stroke.map(([x, y]) => [
-      Math.min(1, Math.max(0, (this.cssWidth / 2 + (x - centerX) * scale) / this.cssWidth)),
-      Math.min(1, Math.max(0, (this.cssHeight / 2 + (y - centerY) * scale) / this.cssHeight)),
+      Math.min(1, Math.max(0, 0.5 + (x - centerX) * scale / width)),
+      Math.min(1, Math.max(0, 0.5 + (y - centerY) * scale / height)),
     ]));
     this._cancelPointerInteraction();
     const previous = this._createSnapshot();
     this.strokes = nextStrokes;
+    this.documentSize = { width, height };
+    this.editingPresetId = presetId;
+    this.resize();
     this.suggestedName = String(suggestedName || "").trim().slice(0, 40);
     if (resetHistory) {
       this.undoStack = [];
@@ -177,14 +210,23 @@ class CanvasPresetEditor {
     return this.strokes.some((stroke) => stroke.length >= 1);
   }
 
+  forgetPreset(presetId) {
+    // A later import may reuse a deleted id. An old draft must not overwrite it.
+    for (const snapshot of [this, ...this.undoStack, ...this.redoStack]) {
+      if (snapshot.editingPresetId === presetId) snapshot.editingPresetId = null;
+    }
+    this._emitHistoryChanged();
+  }
+
   buildPayload(name) {
+    this._cancelPointerInteraction();
     if (!this.hasDrawing() || this.cssWidth < 1 || this.cssHeight < 1) {
       throw new Error("请先在画布上拖动画笔绘制图案。");
     }
     return {
       name,
-      canvasWidth: Math.round(this.cssWidth * 1000) / 1000,
-      canvasHeight: Math.round(this.cssHeight * 1000) / 1000,
+      canvasWidth: this.documentSize.width,
+      canvasHeight: this.documentSize.height,
       strokes: this.strokes
         .filter((stroke) => stroke.length >= 1)
         .map((stroke) => stroke.map(([x, y]) => [x, y])),
@@ -196,12 +238,21 @@ class CanvasPresetEditor {
     this.canvas.addEventListener("pointerdown", (event) => {
       if (event.button !== 0 || this.activePointerId !== null) return;
       event.preventDefault();
+      if (this.tool === "draw" && this.strokes.length >= MAX_CANVAS_STROKES) {
+        this.onWarning("已达到 1024 笔上限，请先擦除部分笔画。");
+        return;
+      }
       this.activePointerId = event.pointerId;
       this.historyTransaction = {
         previous: this._createSnapshot(),
         changed: false,
       };
       if (this.tool === "draw") {
+        if (this.historyTransaction.previous.pointCount >= MAX_CANVAS_POINTS) {
+          this._limitReached();
+          return;
+        }
+        this.documentSize ||= { width: this.cssWidth, height: this.cssHeight };
         this.activeStroke = [];
         this.strokes.push(this.activeStroke);
         this._appendPointerPoint(event, true);
@@ -219,10 +270,9 @@ class CanvasPresetEditor {
     this.canvas.addEventListener("pointermove", (event) => {
       if (event.pointerId !== this.activePointerId) return;
       event.preventDefault();
-      const samples = typeof event.getCoalescedEvents === "function"
-        ? event.getCoalescedEvents()
-        : [event];
-      for (const sample of samples) {
+      const samples = event.getCoalescedEvents?.();
+      for (const sample of samples?.length ? samples : [event]) {
+        if (this.activePointerId === null) break;
         if (this.tool === "draw") {
           this._appendPointerPoint(sample, false);
         } else {
@@ -246,6 +296,13 @@ class CanvasPresetEditor {
     };
     this.canvas.addEventListener("pointerup", (event) => finishInteraction(event, true));
     this.canvas.addEventListener("pointercancel", (event) => finishInteraction(event, false));
+    this.canvas.addEventListener("lostpointercapture", (event) => finishInteraction(event, false));
+    window.addEventListener("blur", () => this._cancelPointerInteraction());
+  }
+
+  _limitReached() {
+    this._cancelPointerInteraction();
+    this.onWarning("已达到 1024 笔或 50000 点上限，请简化图案后再试。");
   }
 
   _appendPointerPoint(event, force) {
@@ -261,9 +318,13 @@ class CanvasPresetEditor {
       );
       if (distance < 1.1) return false;
     }
+    if (this.historyTransaction.previous.pointCount + this.activeStroke.length >= MAX_CANVAS_POINTS) {
+      this._limitReached();
+      return false;
+    }
     this.activeStroke.push([x, y]);
     if (this.historyTransaction) this.historyTransaction.changed = true;
-    this._redraw();
+    this._requestRedraw();
     return true;
   }
 
@@ -275,17 +336,21 @@ class CanvasPresetEditor {
       Math.min(this.cssWidth, Math.max(0, (event.clientX - rect.left) * this.cssWidth / rect.width)),
       Math.min(this.cssHeight, Math.max(0, (event.clientY - rect.top) * this.cssHeight / rect.height)),
     ];
-    if (!force && this.lastEraserPoint) {
-      if (Math.hypot(point[0] - this.lastEraserPoint[0], point[1] - this.lastEraserPoint[1]) < 1.5) {
-        return false;
+    const start = this.lastEraserPoint || point;
+    const distance = Math.hypot(point[0] - start[0], point[1] - start[1]);
+    if (!force && distance < 1.5) return false;
+    this.lastEraserPoint = point;
+    // A fast drag can cross an entire line between two pointer events.
+    const steps = Math.max(1, Math.ceil(distance / (CANVAS_ERASER_RADIUS * 0.6)));
+    let changed = false;
+    for (let i = 1; i <= steps && this.historyTransaction; i += 1) {
+      const [x, y] = this._lerpPoint(start, point, i / steps);
+      if (this._eraseAt(x, y, CANVAS_ERASER_RADIUS)) {
+        this.historyTransaction.changed = true;
+        changed = true;
       }
     }
-    this.lastEraserPoint = point;
-    const changed = this._eraseAt(point[0], point[1], CANVAS_ERASER_RADIUS);
-    if (changed) {
-      if (this.historyTransaction) this.historyTransaction.changed = true;
-      this._redraw();
-    }
+    if (changed) this._requestRedraw();
     return changed;
   }
 
@@ -301,7 +366,12 @@ class CanvasPresetEditor {
         nextStrokes.push(...pieces);
       }
     }
-    if (!changed || nextStrokes.length > MAX_CANVAS_STROKES) return false;
+    if (!changed) return false;
+    if (nextStrokes.length > MAX_CANVAS_STROKES ||
+        nextStrokes.reduce((n, stroke) => n + stroke.length, 0) > MAX_CANVAS_POINTS) {
+      this._limitReached();
+      return false;
+    }
     this.strokes = nextStrokes;
     return true;
   }
@@ -432,17 +502,23 @@ class CanvasPresetEditor {
   }
 
   _createSnapshot() {
-    const strokes = this.strokes.map((stroke) => stroke.map(([x, y]) => [x, y]));
+    // Completed strokes are immutable. Erasing replaces affected strokes.
+    const strokes = this.strokes.slice();
     return {
       strokes,
+      documentSize: this.documentSize,
+      editingPresetId: this.editingPresetId,
       suggestedName: this.suggestedName,
       pointCount: strokes.reduce((total, stroke) => total + stroke.length, 0),
     };
   }
 
   _restoreSnapshot(snapshot) {
-    this.strokes = snapshot.strokes.map((stroke) => stroke.map(([x, y]) => [x, y]));
+    this.strokes = snapshot.strokes.slice();
+    this.documentSize = snapshot.documentSize;
+    this.editingPresetId = snapshot.editingPresetId;
     this.suggestedName = snapshot.suggestedName;
+    this.resize();
     this._redraw();
   }
 
@@ -489,7 +565,16 @@ class CanvasPresetEditor {
     context.fillStyle = "#111111";
   }
 
+  _requestRedraw() {
+    if (this.redrawPending) return;
+    this.redrawPending = true;
+    requestAnimationFrame(() => {
+      if (this.redrawPending) this._redraw();
+    });
+  }
+
   _redraw() {
+    this.redrawPending = false;
     const context = this.context;
     context.setTransform(1, 0, 0, 1, 0, 0);
     context.clearRect(0, 0, this.canvas.width, this.canvas.height);
@@ -530,8 +615,8 @@ class CanvasPresetEditor {
     context.fillRect(0, 0, width, height);
 
     const points = this.strokes.flat();
-    const xs = points.map(([x]) => x * this.cssWidth);
-    const ys = points.map(([, y]) => y * this.cssHeight);
+    const xs = points.map(([x]) => x * this.documentSize.width);
+    const ys = points.map(([, y]) => y * this.documentSize.height);
     const minX = Math.min(...xs);
     const maxX = Math.max(...xs);
     const minY = Math.min(...ys);
@@ -542,13 +627,13 @@ class CanvasPresetEditor {
       (width - padding * 2) / drawingWidth,
       (height - padding * 2) / drawingHeight,
     );
-    const offsetX = (width - drawingWidth * scale) / 2 - minX * scale;
-    const offsetY = (height - drawingHeight * scale) / 2 - minY * scale;
+    const offsetX = (width - (maxX + minX) * scale) / 2;
+    const offsetY = (height - (maxY + minY) * scale) / 2;
     this._prepareContext(context, 1);
     context.lineWidth = 4;
     const transform = ([x, y]) => [
-      x * this.cssWidth * scale + offsetX,
-      y * this.cssHeight * scale + offsetY,
+      x * this.documentSize.width * scale + offsetX,
+      y * this.documentSize.height * scale + offsetY,
     ];
     for (const stroke of this.strokes) {
       if (stroke.length >= 1) {

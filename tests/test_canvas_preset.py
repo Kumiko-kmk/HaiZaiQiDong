@@ -261,7 +261,9 @@ class CanvasPageContractTests(unittest.TestCase):
         self.assertIn('callApi("update_canvas_preset", editingPresetId, payload)', app_js)
         self.assertIn('callApi("set_preview_color", accent)', app_js)
         self.assertIn('history-item pywebview-drag-region', app_js)
-        self.assertIn("W/S 缩放 · A/D 旋转 · 右键取消", app_js)
+        self.assertIn("W/S 缩放 · A/D 旋转 · 右键或 Esc 取消", app_js)
+        self.assertIn('id="btn-import-json"', html)
+        self.assertIn('id="btn-stop"', html)
         self.assertIn("canvasEditor.suggestedName", app_js)
         self.assertIn("loadPresetStrokes(strokes", editor_js)
         self.assertIn("if (resetHistory)", editor_js)
@@ -272,12 +274,10 @@ class CanvasPageContractTests(unittest.TestCase):
         self.assertIn('setHistoryChangeListener(listener)', editor_js)
         self.assertIn('this._eraseAt(', editor_js)
         self.assertIn("justify-content: space-between", app_css)
-        clear_method = editor_js[
-            editor_js.index("  clear() {") : editor_js.index("  loadPresetStrokes(", editor_js.index("  clear() {"))
-        ]
-        self.assertIn("this.undoStack = []", clear_method)
-        self.assertIn("this.redoStack = []", clear_method)
-        self.assertNotIn("this._recordHistory(", clear_method)
+        # A user clear is undoable. A successful save starts a fresh document.
+        clear_method = editor_js[editor_js.index("  clear() {") : editor_js.index("  reset() {")]
+        self.assertIn("this._recordHistory(", clear_method)
+        self.assertIn("canvasEditor.reset()", app_js)
 
 
 if __name__ == "__main__":

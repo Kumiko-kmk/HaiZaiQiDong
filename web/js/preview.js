@@ -1,18 +1,20 @@
 /** Render preset strokes as inline SVG using curve flattening. */
 
 function buildPreviewSvg(strokes, size = 48) {
-  const denseStrokes = window.CurveEngine.flattenStrokes(strokes);
+  // Straight segments need no extra samples for SVG display.
+  const denseStrokes = window.CurveEngine.flattenStrokes(strokes, undefined, Infinity);
   const points = denseStrokes.flat();
   if (!points.length) {
     return `<svg viewBox="0 0 ${size} ${size}" width="${size}" height="${size}"></svg>`;
   }
 
-  const xs = points.map((p) => p[0]);
-  const ys = points.map((p) => p[1]);
-  const minX = Math.min(...xs);
-  const maxX = Math.max(...xs);
-  const minY = Math.min(...ys);
-  const maxY = Math.max(...ys);
+  let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+  for (const [x, y] of points) {
+    minX = Math.min(minX, x);
+    maxX = Math.max(maxX, x);
+    minY = Math.min(minY, y);
+    maxY = Math.max(maxY, y);
+  }
   const spanX = Math.max(maxX - minX, 1);
   const spanY = Math.max(maxY - minY, 1);
   const margin = 6;

@@ -29,7 +29,7 @@
 
   <div class="app">
     <nav class="nav" id="nav" aria-label="主导航">
-      <button class="nav-btn active" data-page="draw" type="button" aria-label="绘制">
+      <button class="nav-btn active" data-page="draw" type="button" aria-label="绘制" aria-current="page">
         <svg viewBox="0 0 24 24" aria-hidden="true">
           <path d="M14.5 5.5l4 4M4 20l1-4L15.5 5.5a2 2 0 0 1 3 3L8 19l-4 1Z" />
         </svg>
@@ -64,51 +64,61 @@
     </nav>
 
     <main class="content">
-      <section class="page page--active" id="page-draw">
+      <section class="page page--active" id="page-draw" aria-label="绘制">
         <div class="draw-drag-zone draw-drag-zone--left pywebview-drag-region" aria-hidden="true"></div>
         <div class="draw-drag-zone draw-drag-zone--bottom pywebview-drag-region" aria-hidden="true"></div>
         <div id="wheel-root" class="wheel-root"></div>
-        <p id="scale-hint" class="scale-hint" hidden></p>
+        <div class="draw-status" id="draw-status">
+          <button class="btn btn--search" type="button" id="btn-search" title="查找预设 (Ctrl+F)" aria-label="查找预设" disabled>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10" cy="10" r="6.5"/><path d="m15 15 6 6"/></svg>
+          </button>
+          <div class="draw-status__text" role="status">
+            <strong id="selection-name">正在加载预设…</strong>
+            <span id="scale-hint"></span>
+          </div>
+          <button class="btn btn--primary" type="button" id="btn-preview" title="预览选中的预设 (Enter)" disabled>预览</button>
+          <button class="btn" type="button" id="btn-stop" title="右键或 Esc 也可以取消" hidden>取消</button>
+        </div>
       </section>
 
       <section class="page" id="page-canvas" aria-label="画布">
         <div class="canvas-toolbar">
           <div class="canvas-toolbar__drag pywebview-drag-region" aria-hidden="true"></div>
           <div class="canvas-toolbar__actions">
-            <button class="btn btn--canvas" id="btn-canvas-upload-svg" type="button">上传SVG</button>
-            <button class="btn btn--canvas" id="btn-canvas-save" type="button">保存预设</button>
-            <button class="btn btn--canvas" id="btn-manage-presets" type="button" disabled>管理预设</button>
+            <button class="btn btn--canvas" id="btn-canvas-upload-svg" type="button" title="导入本地 SVG 到画布">导入 SVG</button>
+            <button class="btn btn--canvas" id="btn-manage-presets" type="button" title="导入 JSON、编辑、重命名或删除预设" disabled>管理预设</button>
+            <button class="btn btn--primary" id="btn-canvas-save" type="button" title="保存预设 (Ctrl+S)" disabled>保存预设</button>
           </div>
         </div>
         <div class="canvas-workspace">
           <div class="canvas-tool-rail" role="toolbar" aria-label="画布工具">
             <button class="canvas-tool-button canvas-tool-button--active" id="btn-canvas-pencil" type="button"
-              data-canvas-tool="draw" aria-label="画笔" aria-pressed="true" title="画笔">
+              data-canvas-tool="draw" aria-label="画笔" aria-pressed="true" title="画笔 (B)">
               <svg viewBox="0 0 24 24" aria-hidden="true">
                 <path d="m15.5 5.5 3 3M4 20l4.2-1 10.6-10.6a2.12 2.12 0 0 0-3-3L5.2 16 4 20Z" />
               </svg>
             </button>
             <button class="canvas-tool-button" id="btn-canvas-eraser" type="button"
-              data-canvas-tool="erase" aria-label="橡皮擦" aria-pressed="false" title="橡皮擦">
+              data-canvas-tool="erase" aria-label="橡皮擦" aria-pressed="false" title="橡皮擦 (E)">
               <svg viewBox="0 0 24 24" aria-hidden="true">
                 <path d="m4.5 13.5 8.8-8.8a2 2 0 0 1 2.8 0l3.2 3.2a2 2 0 0 1 0 2.8L11 19H8.5l-4-4a1 1 0 0 1 0-1.5Z" />
                 <path d="m9 9 6 6M11 19h9" />
               </svg>
             </button>
             <button class="canvas-tool-button" id="btn-canvas-undo" type="button"
-              aria-label="撤回" title="撤回" disabled>
+              aria-label="撤销" title="撤销 (Ctrl+Z)" disabled>
               <svg viewBox="0 0 24 24" aria-hidden="true">
                 <path d="m9 7-5 5 5 5M5 12h8a6 6 0 0 1 6 6" />
               </svg>
             </button>
             <button class="canvas-tool-button" id="btn-canvas-redo" type="button"
-              aria-label="前进" title="前进" disabled>
+              aria-label="重做" title="重做 (Ctrl+Y)" disabled>
               <svg viewBox="0 0 24 24" aria-hidden="true">
                 <path d="m15 7 5 5-5 5M19 12h-8a6 6 0 0 0-6 6" />
               </svg>
             </button>
             <button class="canvas-tool-button" id="btn-canvas-clear" type="button"
-              aria-label="清空画布" title="清空画布">
+              aria-label="清空画布" title="清空画布 (可撤销)" disabled>
               <svg viewBox="0 0 24 24" aria-hidden="true">
                 <path d="M4 7h16M9 3h6l1 4H8l1-4ZM6.5 7l1 14h9l1-14M10 11v6M14 11v6" />
               </svg>
@@ -136,7 +146,7 @@
           <div class="setting-row__drag pywebview-drag-region" aria-hidden="true"></div>
           <span class="setting-label">窗口置顶</span>
           <label class="switch">
-            <input type="checkbox" id="topmost-switch" checked />
+            <input type="checkbox" id="topmost-switch" aria-label="窗口置顶" checked />
             <span class="switch-track" aria-hidden="true"></span>
           </label>
         </div>
@@ -178,7 +188,17 @@
     </main>
   </div>
 
-  <div class="toast" id="toast" hidden></div>
+  <div class="toast" id="toast" role="status" hidden></div>
+
+  <dialog class="dialog search-dialog" id="search-dialog" aria-label="查找预设">
+    <div class="search-bar">
+      <input class="dialog-input" id="search-input" type="search" autocomplete="off" autofocus
+        role="combobox" aria-autocomplete="list" aria-expanded="true" aria-controls="search-results"
+        aria-label="按名称或标签查找" placeholder="查找名称或标签，回车选中" />
+      <button class="btn" type="button" id="btn-search-close">取消</button>
+    </div>
+    <div class="search-results" id="search-results" role="listbox" aria-label="匹配预设"></div>
+  </dialog>
 
   <dialog class="dialog daily-joke-dialog" id="daily-joke-dialog">
     <span class="dialog-accent" aria-hidden="true"></span>
@@ -193,14 +213,14 @@
 
   <dialog class="dialog" id="about-dialog">
     <span class="dialog-accent" aria-hidden="true"></span>
-    <h2>关于</h2>
-    <p>HaiZaiQiDong · 还在启动<br />滚轮切换预设；进入预览后用 W/S 缩放、A/D 旋转，左键落点，右键取消。</p>
+    <h2>还在启动 · HaiZaiQiDong</h2>
+    <p>滚轮或 ↑ ↓ 选图，Ctrl+F 查找，回车预览。<br />W/S 缩放，A/D 旋转。窗口外单击左键开始绘制，右键或 Esc 取消。<br />画布支持 Ctrl+Z 撤销、Ctrl+Y 重做和 Ctrl+S 保存。</p>
     <div class="dialog-actions">
       <button class="btn btn--primary" id="btn-about-close" type="button">确定</button>
     </div>
   </dialog>
 
-  <dialog class="dialog save-preset-dialog" id="save-preset-dialog">
+  <dialog class="dialog save-preset-dialog" id="save-preset-dialog" aria-labelledby="save-preset-title">
     <form id="save-preset-form">
       <span class="dialog-accent" aria-hidden="true"></span>
       <h2 id="save-preset-title">保存自定义预设</h2>
@@ -214,19 +234,22 @@
         autocomplete="off"
         placeholder="请输入预设名称"
       />
-      <p class="dialog-error" id="preset-name-error" hidden></p>
+      <p class="dialog-error" id="preset-name-error" role="alert" hidden></p>
       <div class="dialog-actions">
         <button class="btn btn--muted" id="btn-save-cancel" type="button">取消</button>
-        <button class="btn btn--primary" id="btn-save-confirm" type="submit">确认</button>
+        <button class="btn btn--primary" id="btn-save-confirm" type="submit">保存</button>
+        <button class="btn" id="btn-save-copy" type="submit" hidden>另存为</button>
       </div>
     </form>
   </dialog>
 
-  <dialog class="dialog manage-presets-dialog" id="manage-presets-dialog">
+  <dialog class="dialog manage-presets-dialog" id="manage-presets-dialog" aria-labelledby="manage-title">
     <span class="dialog-accent" aria-hidden="true"></span>
-    <h2>管理自定义预设</h2>
+    <h2 id="manage-title">管理自定义预设</h2>
     <div class="manage-preset-list" id="manage-preset-list" aria-live="polite"></div>
+    <p class="manage-message" id="manage-message" role="status" hidden></p>
     <div class="dialog-actions">
+      <button class="btn" id="btn-import-json" type="button">导入 JSON</button>
       <button class="btn btn--muted" id="btn-manage-close" type="button">关闭</button>
     </div>
   </dialog>
@@ -234,6 +257,7 @@
   <script src="js/curve.js"></script>
   <script src="js/preview.js"></script>
   <script src="js/wheel-cards.js"></script>
+  <script src="js/preset-search.js"></script>
   <script src="js/canvas-editor.js"></script>
   <script src="js/daily-joke.js"></script>
   <script src="js/app.js"></script>

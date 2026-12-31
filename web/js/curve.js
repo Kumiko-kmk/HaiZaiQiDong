@@ -218,11 +218,7 @@ function flattenStroke(segments, flatnessPx = PREVIEW_FLATNESS_PX, maxStepPx = P
     const points = flattenSegment(segment, pen, flatnessPx, maxStepPx, includeStart);
     if (!points.length) continue;
 
-    if (dense.length && distance(dense[dense.length - 1], points[0]) < EPS) {
-      dense.push(...points.slice(1));
-    } else {
-      dense.push(...points);
-    }
+    appendPoints(dense, points);
     pen = dense[dense.length - 1];
   }
   return dense;
