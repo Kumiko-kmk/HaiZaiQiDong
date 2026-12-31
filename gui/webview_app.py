@@ -95,19 +95,54 @@ def run_app() -> None:
         target=_dispatch_updates, args=(updates,), daemon=True, name="webview-updates"
     ).start()
 
-    def on_loaded() -> None:
-        # Capture the HWND once. The low-level hook must not call into WebView2.
-        handle = window.native.Handle.ToInt64()
-        service.set_window_bounds_provider(lambda: _native_bounds(handle))
-        service.start()
+    startup_errors = []
+    stopped = False
 
-    def on_closing() -> None:
+    def on_initialized(renderer: str) -> bool:
+        # pywebview can silently fall back to MSHTML even when Edge is requested.
+        if renderer != "edgechromium":
+            startup_errors.append(RuntimeError("请安装或修复 Microsoft Edge WebView2 运行库后重试。"))
+            return False
+        return True
+
+    def on_loaded() -> None:
+        try:
+            # Capture the HWND once. The low-level hook must not call into WebView2.
+            handle = window.native.Handle.ToInt64()
+            service.set_window_bounds_provider(lambda: _native_bounds(handle))
+            service.start()
+        except Exception as exc:
+            _LOG.exception("Unable to start desktop services")
+            startup_errors.append(RuntimeError(str(exc)))
+            window.destroy()
+
+    def shutdown() -> None:
+        nonlocal stopped
+        if stopped:
+            return
+        stopped = True
         _LOG.info("Closing desktop")
         service.shutdown()
         updates.put(None)
         _LOG.info("Input and preview shutdown complete")
 
+    def on_closing() -> bool:
+        try:
+            if not api._allow_close():
+                return False
+        except Exception:
+            _LOG.exception("Unable to confirm closing with a draft")
+            return False
+        shutdown()
+        return True
+
+    window.events.initialized += on_initialized
     window.events.loaded += on_loaded
     window.events.closing += on_closing
-    webview.start(debug=False)
+    try:
+        webview.start(debug=False)
+    finally:
+        shutdown()
+    if startup_errors:
+        raise startup_errors[0]
     _LOG.info("WebView event loop finished")

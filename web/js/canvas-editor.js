@@ -210,6 +210,12 @@ class CanvasPresetEditor {
     return this.strokes.some((stroke) => stroke.length >= 1);
   }
 
+  hasDraft() {
+    return this.hasDrawing() || Boolean(this.historyTransaction?.changed) ||
+      this.undoStack.some(({ pointCount }) => pointCount > 0) ||
+      this.redoStack.some(({ pointCount }) => pointCount > 0);
+  }
+
   forgetPreset(presetId) {
     // A later import may reuse a deleted id. An old draft must not overwrite it.
     for (const snapshot of [this, ...this.undoStack, ...this.redoStack]) {
@@ -256,6 +262,7 @@ class CanvasPresetEditor {
         this.activeStroke = [];
         this.strokes.push(this.activeStroke);
         this._appendPointerPoint(event, true);
+        this._emitHistoryChanged();
       } else {
         this.lastEraserPoint = null;
         this._erasePointerPoint(event, true);

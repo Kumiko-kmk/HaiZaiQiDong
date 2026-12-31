@@ -283,8 +283,49 @@ class DesktopWorkflows(BrowserCase):
             page.locator("#btn-save-confirm").click()
             expect(page.locator("#preset-name-error")).to_contain_text("磁盘已满")
         page.keyboard.press("Escape")
-        page.once("dialog", lambda dialog: dialog.dismiss())
+        self.window.create_confirmation_dialog.return_value = False
         page.locator("#btn-close").click()
-        self.window.destroy.assert_not_called()
+        self.window.create_confirmation_dialog.assert_called_once()
         self.save("再次保存")
         self.assertEqual(self.service.selected_preset.name, "再次保存")
+        self.assertFalse(self.api._has_draft)
+
+    def test_cleared_canvas_still_has_recoverable_draft(self):
+        page = self.page
+        self.navigate("canvas")
+        self.canvas_drag((0.1, 0.2), (0.6, 0.75))
+        self.save("原件")
+        self.navigate("canvas")
+        self.canvas_drag((0.3, 0.1), (0.9, 0.8))
+        page.locator("#btn-canvas-clear").click()
+        expect(page.locator("#btn-canvas-save")).to_be_disabled()
+        self.assertTrue(self.api._has_draft)
+        self.window.create_confirmation_dialog.return_value = False
+        page.locator("#btn-close").click()
+        self.window.create_confirmation_dialog.assert_called_once()
+        page.locator("#btn-manage-presets").click()
+        page.once("dialog", lambda dialog: dialog.dismiss())
+        page.locator('[data-manage-action="edit"]').first.click()
+        expect(page.locator("#manage-presets-dialog")).to_be_visible()
+        page.locator("#btn-manage-close").click()
+        page.keyboard.press("Control+z")
+        expect(page.locator("#btn-canvas-save")).to_be_enabled()
+
+    def test_enter_after_wheel_and_category_click_confirms_the_visible_card(self):
+        page = self.page
+        page.emulate_media(reduced_motion="reduce")
+        self.navigate("canvas")
+        self.navigate("draw")
+        page.locator(".card3d--active").hover()
+        page.mouse.wheel(0, 100)
+        expect(page.locator(".card3d--active")).to_have_attribute("data-index", "1")
+        for input_type in ("wheel", "category"):
+            if input_type == "category":
+                page.locator(".thumbnail-nav__header").last.click()
+            expect(page.locator(".stage")).to_be_focused()
+            expected = page.evaluate("wheelMenu.selectedCard.id")
+            page.keyboard.press("Enter")
+            expect(page.locator("#btn-stop")).to_be_enabled()
+            self.assertEqual(self.service.selected_preset.id, expected)
+            page.locator("#btn-stop").click()
+            expect(page.locator("#btn-preview")).to_be_visible()

@@ -61,6 +61,8 @@ class BrowserCase(unittest.TestCase):
         self.window.create_file_dialog.return_value = None
         api = WebApi(self.service)
         api.bind_window(self.window)
+        self.api = api
+        self.window.destroy.side_effect = api._allow_close
         self.page = self.browser.new_page(
             viewport={"width": 480, "height": 297}, locale="zh-CN", device_scale_factor=self.device_scale_factor
         )

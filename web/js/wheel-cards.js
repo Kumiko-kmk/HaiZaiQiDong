@@ -140,6 +140,7 @@ class WheelCardMenu {
       if (!this.enabled) return;
       const item = e.target.closest("[data-preset-index]");
       if (!item) return;
+      if (e.detail > 0) this.stage.focus({ preventScroll: true });
       const delta = this._deltaToCard(Number(item.dataset.presetIndex));
       if (delta !== 0) this._setTarget(this.targetIndex + delta, false);
     });
@@ -276,6 +277,7 @@ class WheelCardMenu {
     // current animation target. Fast wheels and touchpads can therefore pass
     // through several cards without waiting for each spring to settle.
     this._scrollAccumulator -= steps * WHEEL_STEP_PX;
+    this.stage.focus({ preventScroll: true });
     this._setTarget(this.targetIndex + steps, true);
   }
 

@@ -383,7 +383,7 @@ function initPresetManager(selectCanvasTool) {
       return;
     }
     if (action === "edit") {
-      if (canvasEditor.hasDrawing() && !window.confirm("编辑预设将替换画布上的草稿和撤销记录，继续吗？")) return;
+      if (canvasEditor.hasDraft() && !window.confirm("编辑预设将替换画布上的草稿和撤销记录，继续吗？")) return;
       runOperation(async () => {
         const result = await callApi("load_custom_preset_for_edit", presetId);
         if (result?.status !== "loaded") {
@@ -534,7 +534,17 @@ function initUi() {
 
   const undoCanvasButton = document.getElementById("btn-canvas-undo");
   const redoCanvasButton = document.getElementById("btn-canvas-redo");
+  let draftRevision = Date.now() * 1000;
+  let reportedDraft = false;
   canvasEditor.setHistoryChangeListener(({ canUndo, canRedo }) => {
+    const present = canvasEditor.hasDraft();
+    if (present !== reportedDraft) {
+      reportedDraft = present;
+      const revision = ++draftRevision;
+      callApi("set_canvas_draft", present, revision).catch(() => {
+        if (revision === draftRevision) reportedDraft = null;
+      });
+    }
     undoCanvasButton.disabled = !canUndo;
     redoCanvasButton.disabled = !canRedo;
     const save = document.getElementById("btn-canvas-save");
@@ -617,8 +627,8 @@ function initUi() {
   });
 
   document.getElementById("btn-close").addEventListener("click", () => {
-    if (canvasEditor.hasDrawing() && !window.confirm("画布还有未保存的内容，确定退出吗？")) return;
-    callApi("close_window").catch(() => showToast("无法关闭程序，请稍后重试。"));
+    callApi("close_window", canvasEditor.hasDraft(), ++draftRevision)
+      .catch(() => showToast("无法关闭程序，请稍后重试。"));
   });
 
   const dailyJokeDialog = document.getElementById("daily-joke-dialog");

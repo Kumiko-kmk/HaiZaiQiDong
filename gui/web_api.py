@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import threading
 from pathlib import Path
 from typing import Any, Dict, Optional
 
@@ -15,6 +16,9 @@ class WebApi:
     def __init__(self, service: AppService) -> None:
         self._service = service
         self._window: Optional[webview.Window] = None
+        self._draft_lock = threading.Lock()
+        self._draft_revision = -1
+        self._has_draft = False
 
     def bind_window(self, window: webview.Window) -> None:
         self._window = window
@@ -109,7 +113,26 @@ class WebApi:
     def set_preview_color(self, color: str) -> Dict[str, Any]:
         return self._service.set_preview_color(color)
 
-    def close_window(self) -> None:
-        """Close the desktop window; the closing event owns application cleanup."""
+    def set_canvas_draft(self, present: bool, revision: int) -> None:
+        """The native close handler cannot synchronously query the WebView."""
+        with self._draft_lock:
+            if isinstance(present, bool) and isinstance(revision, int) and revision > self._draft_revision:
+                self._draft_revision = revision
+                self._has_draft = present
+
+    def _allow_close(self) -> bool:
+        with self._draft_lock:
+            has_draft = self._has_draft
+        if not has_draft:
+            return True
+        # No global click may use the confirmation dialog as a drawing anchor.
+        self._service.cancel_action()
+        return self._window is not None and bool(self._window.create_confirmation_dialog(
+            "还在启动", "画布还有未保存的内容或可恢复的笔画。确定放弃草稿并退出吗？"
+        ))
+
+    def close_window(self, present: bool, revision: int) -> None:
+        """Use the same native confirmation for the title button and Alt+F4."""
+        self.set_canvas_draft(present, revision)
         if self._window is not None:
             self._window.destroy()

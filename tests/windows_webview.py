@@ -53,11 +53,23 @@ def main() -> None:
             wait_for("!document.getElementById('btn-preview').hidden")
             window.run_js("document.querySelector('[data-page=canvas]').click()")
             wait_for("document.getElementById('sketch-canvas').offsetWidth > 100")
+            window.run_js("canvasEditor.loadPresetStrokes([{points:[[0,0],[1,1]]}]);canvasEditor.clear()")
+            wait_for("canvasEditor.hasDraft()")
+            deadline = time.monotonic() + 5
+            while not webview_app._API._has_draft and time.monotonic() < deadline:
+                time.sleep(0.05)
+            with patch.object(window, "create_confirmation_dialog", return_value=False) as confirm:
+                window.destroy()
+                confirm.assert_called_once()
+                if not service._running or window.events.closed.is_set():
+                    raise AssertionError("Declining native close must keep the desktop running")
+            print("Closing with a recoverable draft can be cancelled", flush=True)
             completed.append(True)
         except Exception as error:
             errors.append(error)
         finally:
-            window.destroy()
+            with patch.object(window, "create_confirmation_dialog", return_value=True):
+                window.destroy()
 
     router = Mock(position=(360.0, 270.0))
     controller = Mock()
