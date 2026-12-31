@@ -17,8 +17,14 @@ from core.curves.segments import (
 )
 
 Point = tuple[float, float]
-_EPS = 1e-9
 _MAX_DEPTH = 24
+
+
+class PreviewTooComplex(ValueError):
+    """The source fits on disk but its expanded preview exceeds the point limit."""
+
+    def __init__(self) -> None:
+        super().__init__("曲线展开后采样点过多，请简化图案或减少重复的曲线。")
 
 
 def _distance(a: Point, b: Point) -> float:
@@ -30,44 +36,28 @@ def _lerp(a: Point, b: Point, t: float) -> Point:
 
 
 def _chord_height(point: Point, start: Point, end: Point) -> float:
-    chord = _distance(start, end)
-    if chord < _EPS:
+    # Distance to the finite segment catches collinear curves which double
+    # back beyond either endpoint as well as curves with zero-length chords.
+    dx, dy = end[0] - start[0], end[1] - start[1]
+    squared = dx * dx + dy * dy
+    if squared == 0:
         return _distance(point, start)
-    cross = abs(
-        (end[0] - start[0]) * (start[1] - point[1])
-        - (start[0] - point[0]) * (end[1] - start[1])
-    )
-    return cross / chord
+    t = ((point[0] - start[0]) * dx + (point[1] - start[1]) * dy) / squared
+    return _distance(point, _lerp(start, end, max(0.0, min(t, 1.0))))
 
 
 def _append_points(target: List[Point], points: Sequence[Point]) -> None:
     for point in points:
-        if not target or _distance(target[-1], point) > _EPS:
+        if not target or target[-1] != point:
             target.append(point)
 
 
 def _subdivide_line(start: Point, end: Point, max_step_px: float) -> List[Point]:
     length = _distance(start, end)
-    if length <= max_step_px + _EPS:
+    if length <= max_step_px:
         return [start, end]
     steps = max(1, int(math.ceil(length / max_step_px)))
     return [_lerp(start, end, index / steps) for index in range(steps + 1)]
-
-
-def _cubic_at(p0: Point, p1: Point, p2: Point, p3: Point, t: float) -> Point:
-    u = 1.0 - t
-    return (
-        u**3 * p0[0] + 3 * u**2 * t * p1[0] + 3 * u * t**2 * p2[0] + t**3 * p3[0],
-        u**3 * p0[1] + 3 * u**2 * t * p1[1] + 3 * u * t**2 * p2[1] + t**3 * p3[1],
-    )
-
-
-def _quadratic_at(p0: Point, p1: Point, p2: Point, t: float) -> Point:
-    u = 1.0 - t
-    return (
-        u**2 * p0[0] + 2 * u * t * p1[0] + t**2 * p2[0],
-        u**2 * p0[1] + 2 * u * t * p1[1] + t**2 * p2[1],
-    )
 
 
 def _flatten_cubic(
@@ -80,8 +70,8 @@ def _flatten_cubic(
     max_step_px: float,
     depth: int = 0,
 ) -> List[Point]:
-    mid = _cubic_at(p0, p1, p2, p3, 0.5)
-    sagitta = _chord_height(mid, p0, p3)
+    # The midpoint alone can lie on the chord of a pronounced S curve.
+    sagitta = max(_chord_height(p1, p0, p3), _chord_height(p2, p0, p3))
     span = _distance(p0, p3)
     if depth >= _MAX_DEPTH or (sagitta <= flatness_px and span <= max_step_px):
         return [p0, p3]
@@ -109,8 +99,7 @@ def _flatten_quadratic(
     max_step_px: float,
     depth: int = 0,
 ) -> List[Point]:
-    mid = _quadratic_at(p0, p1, p2, 0.5)
-    sagitta = _chord_height(mid, p0, p2)
+    sagitta = _chord_height(p1, p0, p2)
     span = _distance(p0, p2)
     if depth >= _MAX_DEPTH or (sagitta <= flatness_px and span <= max_step_px):
         return [p0, p2]
@@ -152,9 +141,31 @@ def _flatten_parametric(
     return left[:-1] + right
 
 
+def _flatten_quadrants(
+    evaluate: Callable[[float], Point],
+    start: float,
+    end: float,
+    *,
+    flatness_px: float,
+    max_step_px: float,
+) -> List[Point]:
+    # Split at actual axis extrema before testing the sagitta. Even a short
+    # sweep across a thin ellipse's tip can double back past both endpoints.
+    quarter = math.pi / 2
+    result = [evaluate(start)]
+    boundaries = range(math.floor(start / quarter) + 1, math.ceil(end / quarter))
+    for stop in [*(i * quarter for i in boundaries), end]:
+        points = _flatten_parametric(
+            evaluate, start, stop, flatness_px=flatness_px, max_step_px=max_step_px,
+        )
+        result.extend(points[1:])
+        start = stop
+    return result
+
+
 def _arc_angles(segment: ArcSegment) -> tuple[float, float]:
-    start_rad = math.radians(segment.start_angle)
-    end_rad = math.radians(segment.end_angle)
+    start_rad = math.radians(segment.start_angle % 360)
+    end_rad = start_rad + math.radians(segment.end_angle - segment.start_angle)
     if segment.closed and abs(segment.end_angle - segment.start_angle) >= 359.9:
         end_rad = start_rad + 2.0 * math.pi
     elif end_rad < start_rad:
@@ -175,7 +186,7 @@ def _flatten_arc(
     def evaluate(angle: float) -> Point:
         return cx + r * math.cos(angle), cy + r * math.sin(angle)
 
-    return _flatten_parametric(
+    return _flatten_quadrants(
         evaluate,
         start_rad,
         end_rad,
@@ -191,11 +202,11 @@ def _flatten_ellipse(
     max_step_px: float,
 ) -> List[Point]:
     cx, cy = segment.center
-    rot = math.radians(segment.rotation)
+    rot = math.radians(segment.rotation % 360)
     cos_r = math.cos(rot)
     sin_r = math.sin(rot)
-    start_rad = math.radians(segment.start_angle)
-    end_rad = math.radians(segment.end_angle)
+    start_rad = math.radians(segment.start_angle % 360)
+    end_rad = start_rad + math.radians(segment.end_angle - segment.start_angle)
     if end_rad < start_rad:
         end_rad += 2.0 * math.pi
 
@@ -206,7 +217,7 @@ def _flatten_ellipse(
         y = cy + lx * sin_r + ly * cos_r
         return x, y
 
-    return _flatten_parametric(
+    return _flatten_quadrants(
         evaluate,
         start_rad,
         end_rad,
@@ -238,7 +249,7 @@ def flatten_segment(
         if not segment.points:
             return []
         vertices: List[Point] = list(segment.points)
-        if pen is not None and _distance(pen, vertices[0]) > _EPS:
+        if pen is not None and pen != vertices[0]:
             vertices.insert(0, pen)
         elif pen is not None:
             vertices[0] = pen
@@ -248,14 +259,20 @@ def flatten_segment(
         if include_start:
             out.append(vertices[0])
         for start, end in zip(vertices[:-1], vertices[1:]):
-            if _distance(start, end) < _EPS:
+            if start == end:
                 continue
             edge = _subdivide_line(start, end, max_step_px)
             _append_points(out, edge[1:])
         return out
 
-    if isinstance(segment, ArcSegment):
-        flattened = _flatten_arc(segment, flatness_px=flatness_px, max_step_px=max_step_px)
+    if isinstance(segment, (ArcSegment, EllipseSegment)):
+        flatten = _flatten_arc if isinstance(segment, ArcSegment) else _flatten_ellipse
+        flattened = flatten(segment, flatness_px=flatness_px, max_step_px=max_step_px)
+        if pen is not None and pen != flattened[0]:
+            # An arc defines its own start, unlike a Bezier. Preserve the
+            # connector in both the sparse preview and the dense mouse path.
+            connector = _subdivide_line(pen, flattened[0], max_step_px)
+            flattened = connector[:-1] + flattened
         return flattened if include_start else flattened[1:]
 
     if isinstance(segment, CubicBezierSegment):
@@ -283,10 +300,6 @@ def flatten_segment(
         )
         return flattened if include_start else flattened[1:]
 
-    if isinstance(segment, EllipseSegment):
-        flattened = _flatten_ellipse(segment, flatness_px=flatness_px, max_step_px=max_step_px)
-        return flattened if include_start else flattened[1:]
-
     raise TypeError(f"Unsupported segment: {type(segment)!r}")
 
 
@@ -295,6 +308,7 @@ def flatten_stroke(
     flatness_px: float,
     *,
     max_step_px: float,
+    point_limit: int | None = None,
 ) -> List[Point]:
     if flatness_px <= 0:
         raise ValueError("flatness_px must be positive")
@@ -324,10 +338,12 @@ def flatten_stroke(
         if not points:
             continue
 
-        if dense and _distance(dense[-1], points[0]) < _EPS:
+        if dense and dense[-1] == points[0]:
             dense.extend(points[1:])
         else:
             dense.extend(points)
+        if point_limit is not None and len(dense) > point_limit:
+            raise PreviewTooComplex()
         pen = dense[-1]
 
     return dense

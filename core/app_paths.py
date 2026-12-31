@@ -2,10 +2,17 @@
 
 from __future__ import annotations
 
+import filecmp
+import logging
 import os
 import shutil
 import sys
+import tempfile
 from pathlib import Path
+
+from core.atomic_files import replace_bytes
+
+_LOG = logging.getLogger(__name__)
 
 
 APP_NAME = "HaiZaiQiDong"
@@ -56,9 +63,17 @@ def presets_data_dir() -> Path:
         dev_dir.mkdir(parents=True, exist_ok=True)
         return dev_dir
 
-    user_dir = user_data_root() / "presets" / "data"
-    user_dir.mkdir(parents=True, exist_ok=True)
-    _sync_bundled_presets(user_dir)
+    root = user_data_root()
+    user_dir = root / "presets" / "data"
+    if user_dir.resolve() != root.resolve() / "presets" / "data":
+        _LOG.warning("Preset mirror is redirected, reading bundled originals instead")
+        return bundled_presets_dir()
+    try:
+        user_dir.mkdir(parents=True, exist_ok=True)
+        _sync_bundled_presets(user_dir)
+    except OSError:
+        _LOG.warning("Unable to synchronize presets, reading bundled originals instead", exc_info=True)
+        return bundled_presets_dir()
     return user_dir
 
 
@@ -79,6 +94,31 @@ def runtime_log_path() -> Path:
     return user_data_root() / "logs" / "runtime.log"
 
 
+def _backup_builtin(path: Path) -> None:
+    """A legacy user preset may also have an sts2_ name. Preserve it on upgrade."""
+    folder = path.parent.parent / "backups"
+    if folder.resolve() != folder.parent.resolve() / folder.name:
+        raise OSError("预设备份文件夹指向其他位置。")
+    folder.mkdir(exist_ok=True)
+    prefix = path.stem[:64] + "-"
+    # A read-only file can survive a failed update. On the next launch reuse
+    # its previous copy only if the entire content still matches.
+    for previous in folder.glob("*.json"):
+        if (previous.name.startswith(prefix) and not previous.is_symlink()
+                and previous.is_file() and filecmp.cmp(path, previous, shallow=False)):
+            return
+    with path.open("rb") as source:
+        backup = tempfile.NamedTemporaryFile(
+            dir=folder, prefix=prefix, suffix=".json", delete=False,
+        )
+        try:
+            with backup:
+                shutil.copyfileobj(source, backup)
+        except OSError:
+            Path(backup.name).unlink(missing_ok=True)
+            raise
+
+
 def _sync_bundled_presets(user_dir: Path) -> None:
     """Refresh managed built-ins without touching legacy/custom JSON files."""
     bundled = bundled_presets_dir()
@@ -86,26 +126,24 @@ def _sync_bundled_presets(user_dir: Path) -> None:
         return
 
     bundled_files = {path.name: path for path in bundled.glob("*.json")}
+    if not bundled_files:
+        return
 
-    # Built-ins use the sts2_ prefix. Remove retired entries (for example a
-    # preset deleted in a newer release), but preserve unrelated legacy files.
+    # Do not discard files merely because they have a built-in's prefix.
     for path in user_dir.glob("sts2_*.json"):
-        if path.name not in bundled_files:
+        if path.name not in bundled_files and not path.is_symlink() and path.is_file():
+            _backup_builtin(path)
             path.unlink()
 
     for filename, source in bundled_files.items():
         target = user_dir / filename
-        try:
-            if target.is_file() and target.read_bytes() == source.read_bytes():
-                continue
-        except OSError:
-            # Replacing the file below will surface a useful error if the
-            # destination is genuinely inaccessible.
-            pass
-
-        temporary = target.with_suffix(".json.tmp")
-        try:
-            shutil.copyfile(source, temporary)
-            temporary.replace(target)
-        finally:
-            temporary.unlink(missing_ok=True)
+        if target.is_symlink():
+            _LOG.warning("Skipping redirected built-in preset %s", target.name)
+            continue
+        content = source.read_bytes()
+        if target.is_file():
+            with target.open("rb") as existing:
+                if existing.read(len(content) + 1) == content:
+                    continue
+            _backup_builtin(target)
+        replace_bytes(target, content)

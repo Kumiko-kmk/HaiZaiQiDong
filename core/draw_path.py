@@ -8,10 +8,10 @@ from typing import Iterable, Iterator, List, Sequence
 
 from core.curves import flatten_stroke
 from core.curves.flatten import flatten_segment
-from core.curves.segments import CurveSegment, MoveSegment
-from core.geometry import FLATNESS_PX, MAX_FLATTEN_STEP_PX
+from core.curves.segments import CurveSegment, MoveSegment, PolylineSegment
+from core.geometry import MAX_FLATTEN_STEP_PX
 from core.pixel_path import Pixel, build_pixel_path
-from core.preset_fit import MAX_ZOOM, fit_scale_for_screen
+from core.preset_fit import MAX_ZOOM, fit_scale_for_screen, preset_model_half_extents
 from core.transform import (
     SCALE_EPSILON,
     Point,
@@ -55,6 +55,24 @@ def build_stroke_screen_points(
     return to_screen_points(dense, anchor, transform)
 
 
+def _polyline_points(
+    points: Sequence[Point], pen: Point | None, max_step: float,
+) -> Iterator[Point]:
+    """Subdivide lazily so long canvas strokes can be cancelled immediately."""
+    for point in points:
+        if pen is not None:
+            distance = math.dist(pen, point)
+            steps = math.ceil(distance / max_step)
+            for index in range(1, steps):
+                fraction = index / steps
+                yield (
+                    pen[0] + (point[0] - pen[0]) * fraction,
+                    pen[1] + (point[1] - pen[1]) * fraction,
+                )
+        yield point
+        pen = point
+
+
 def iter_stroke_screen_points(
     segments: Sequence[CurveSegment],
     anchor: Point,
@@ -83,6 +101,10 @@ def iter_stroke_screen_points(
             if emitted:
                 continue
             model_points = [segment.to]
+        elif isinstance(segment, PolylineSegment):
+            model_points = _polyline_points(segment.points, pen, model_max_step)
+            if segment.points:
+                pen = segment.points[-1]
         else:
             model_points = flatten_segment(
                 segment,
@@ -174,6 +196,12 @@ def _point_to_chord_distance(point: Point, start: Point, end: Point) -> float:
     chord = math.dist(start, end)
     if chord <= _POINT_EPSILON:
         return math.dist(point, start)
+    dx, dy = end[0] - start[0], end[1] - start[1]
+    projection = dx * (point[0] - start[0]) + dy * (point[1] - start[1])
+    if projection <= 0:
+        return math.dist(point, start)
+    if projection >= chord * chord:
+        return math.dist(point, end)
     cross = abs(
         (end[0] - start[0]) * (start[1] - point[1])
         - (start[0] - point[0]) * (end[1] - start[1])
@@ -275,10 +303,11 @@ def preview_max_half_extent(
     *,
     margin_px: float = PREVIEW_MARGIN_PX,
     min_half_extent: float = PREVIEW_MIN_HALF_EXTENT,
+    fit_scale: float | None = None,
 ) -> int:
-    """Fixed preview half-size large enough for the preset at maximum zoom."""
+    """Reserve the radius, not just axis extents, for rotation at maximum zoom."""
     transform = TransformState(
-        fit_scale=fit_scale_for_screen(preset),
+        fit_scale=fit_scale_for_screen(preset) if fit_scale is None else fit_scale,
         zoom=MAX_ZOOM,
     )
     return preview_half_extent(
@@ -288,6 +317,7 @@ def preview_max_half_extent(
         flatness_px,
         margin_px=margin_px,
         min_half_extent=min_half_extent,
+        any_rotation=True,
     )
 
 
@@ -299,8 +329,14 @@ def preview_half_extent(
     *,
     margin_px: float = PREVIEW_MARGIN_PX,
     min_half_extent: float = PREVIEW_MIN_HALF_EXTENT,
+    any_rotation: bool = False,
 ) -> int:
     """Half-size of a square preview window that fully contains the preset."""
+    if any_rotation:
+        # The diagonal of the exact model bounds is safe at every angle.
+        # Computing it never requires a second tessellation at maximum zoom.
+        radius = math.hypot(*preset_model_half_extents(preset)) * abs(transform.scale)
+        return int(math.ceil(max(min_half_extent, radius + margin_px)))
     ax, ay = anchor
     half_extent = 0.0
     for stroke in preset.strokes:
@@ -309,6 +345,8 @@ def preview_half_extent(
             anchor,
             transform,
             flatness_px,
+            max_step_px=math.inf,
         ):
-            half_extent = max(half_extent, abs(x - ax), abs(y - ay))
+            extent = max(abs(x - ax), abs(y - ay))
+            half_extent = max(half_extent, extent)
     return int(math.ceil(max(min_half_extent, half_extent + margin_px)))

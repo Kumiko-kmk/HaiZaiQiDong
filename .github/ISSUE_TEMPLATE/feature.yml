@@ -1,0 +1,18 @@
+name: 建议改进
+description: 分享绘图、预设管理或操作体验方面的想法
+labels: [enhancement]
+body:
+  - type: textarea
+    id: use_case
+    attributes:
+      label: 想完成什么操作
+      description: 描述使用场景和当前遇到的不便。
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: 希望怎样改进
+      description: 可以给一个具体例子，说明怎样操作、会看到什么结果。
+    validations:
+      required: true

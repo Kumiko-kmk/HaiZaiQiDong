@@ -6,7 +6,7 @@ $VenvPython = Join-Path $ProjectRoot ".venv\Scripts\python.exe"
 $VenvReady = $false
 if (Test-Path $VenvPython) {
     try {
-        & $VenvPython -c "import sys" 2>$null
+        & $VenvPython scripts\check_env.py 2>$null
         $VenvReady = $LASTEXITCODE -eq 0
     } catch {
         $VenvReady = $false
@@ -19,3 +19,4 @@ if (-not $VenvReady) {
 }
 
 & $VenvPython main.py
+exit $LASTEXITCODE

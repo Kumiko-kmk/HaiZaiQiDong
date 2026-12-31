@@ -61,9 +61,24 @@ class PersistentHistoryTests(unittest.TestCase):
             store.add(make_entry(3))
             self.assertEqual(HistoryStore(log_path=path).list_entries()[0].preset_name, "预设 3")
 
+    def test_bad_utf8_and_nonfinite_rows_do_not_hide_valid_history(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "history.jsonl"
+            HistoryStore(log_path=path).add(make_entry(1))
+            row = json.loads(path.read_text(encoding="utf-8"))
+            with path.open("ab") as handle:
+                handle.write(b"\xff\n")
+                handle.write(json.dumps(dict(row, scale=float("nan"))).encode() + b"\n")
+                handle.write(json.dumps(dict(row, presetName="\ud800")).encode() + b"\n")
+            with self.assertLogs("core.history", level="WARNING"):
+                records = HistoryStore(log_path=path).list_entries()
+            self.assertEqual([entry.preset_name for entry in records], ["预设 1"])
+
     def test_memory_and_log_are_bounded(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "drawing-history.jsonl"
+            existing_file = path.with_suffix(".jsonl.tmp")
+            existing_file.write_bytes(b"untouched")
             store = HistoryStore(max_entries=3, log_path=path)
             for index in range(8):
                 store.add(make_entry(index))
@@ -75,6 +90,7 @@ class PersistentHistoryTests(unittest.TestCase):
                 ["预设 7", "预设 6", "预设 5"],
             )
             self.assertLessEqual(len(path.read_text(encoding="utf-8").splitlines()), 6)
+            self.assertEqual(existing_file.read_bytes(), b"untouched")
 
 
 if __name__ == "__main__":

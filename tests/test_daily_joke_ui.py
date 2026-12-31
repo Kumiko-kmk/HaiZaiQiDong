@@ -21,8 +21,8 @@ class DailyJokeUiContractTests(unittest.TestCase):
         self.assertIn("window.DailyJoke.getToday()", app)
         self.assertNotIn("joke.number", app)
         self.assertIn("new Date()", daily_joke)
-        self.assertIn("window.localStorage", daily_joke)
-        self.assertIn("Math.random()", daily_joke)
+        self.assertIn("Date.UTC", daily_joke)
+        self.assertNotIn("localStorage", daily_joke)
         self.assertEqual(daily_joke.count("].join(\"\\n\")"), 10)
 
     def test_about_and_daily_joke_confirm_buttons_use_right_aligned_actions(self) -> None:
@@ -40,7 +40,7 @@ class DailyJokeUiContractTests(unittest.TestCase):
         self.assertIn('class="dialog-actions"', about_dialog)
         self.assertIn("justify-content: flex-end", css)
 
-    def test_daily_joke_is_fixed_size_static_text_without_scrollbar(self) -> None:
+    def test_daily_joke_can_scroll_in_a_short_window(self) -> None:
         root = Path(__file__).resolve().parents[1]
         css = (root / "web" / "css" / "app.css").read_text(encoding="utf-8")
         dialog_start = css.index(".daily-joke-dialog {")
@@ -54,9 +54,7 @@ class DailyJokeUiContractTests(unittest.TestCase):
         self.assertIn("height: 286px", dialog_rule)
         self.assertIn("max-width: calc(100vw - 16px)", dialog_rule)
         self.assertIn("max-height: calc(100vh - 16px)", dialog_rule)
-        self.assertIn("overflow: hidden", content_rule)
-        self.assertNotIn("overflow-y: auto", content_rule)
-        self.assertNotIn(".daily-joke-content::-webkit-scrollbar", css)
+        self.assertIn("overflow-y: auto", content_rule)
 
     def test_daily_joke_title_has_a_light_divider(self) -> None:
         root = Path(__file__).resolve().parents[1]

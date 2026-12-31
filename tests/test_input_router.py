@@ -85,6 +85,7 @@ class InputRouterReadyModeTests(unittest.TestCase):
         router = InputRouter()
         callbacks = self._enable_ready(router)
 
+        router._handle_click(30, 40, mouse.Button.left, True)
         router._handle_click(30, 40, mouse.Button.left, False)
         for char in "wsadq":
             router._handle_key_press(keyboard.KeyCode.from_char(char))
@@ -98,6 +99,41 @@ class InputRouterReadyModeTests(unittest.TestCase):
             [call.args[0] for call in callbacks["on_rotation"].call_args_list],
             [-ROTATION_STEP_DEG, ROTATION_STEP_DEG],
         )
+
+    def test_only_an_outside_physical_click_can_anchor(self):
+        router = InputRouter()
+        callbacks = self._enable_ready(router, panel_hit_test=lambda x, y: x < 10)
+        router._handle_click(20, 5, mouse.Button.left, False)
+        router._handle_click(20, 5, mouse.Button.left, True, injected=True)
+        router._handle_click(20, 5, mouse.Button.left, False, injected=True)
+        for start, end in [(5, 20), (20, 5), (5, 5)]:
+            router._handle_click(start, 5, mouse.Button.left, True)
+            router._handle_click(end, 5, mouse.Button.left, False)
+        callbacks["on_anchor"].assert_not_called()
+        router._handle_click(20, 5, mouse.Button.left, True)
+        router._handle_click(25, 8, mouse.Button.left, False)
+        callbacks["on_anchor"].assert_called_once_with((25, 8))
+
+    def test_escape_cancels_active_modes_once_and_suppresses_matching_release(self):
+        router = InputRouter()
+        router._keyboard_listener = Mock()
+        esc = SimpleNamespace(flags=0, vkCode=27)
+        self.assertTrue(router._handle_win32_keyboard_event(0x100, esc))
+        for mode in ("ready", "drawing"):
+            cancel = Mock()
+            if mode == "ready":
+                self._enable_ready(router, on_cancel=cancel)
+            else:
+                router.enable_drawing_mode(on_cancel=cancel)
+            router._handle_key_press(keyboard.Key.esc, injected=True)
+            cancel.assert_not_called()
+            self.assertFalse(router._handle_win32_keyboard_event(0x100, esc))
+            self.assertFalse(router._handle_win32_keyboard_event(0x100, esc))
+            cancel.assert_called_once_with()
+            router.disable_ready_mode()
+            router.disable_drawing_mode()
+            self.assertFalse(router._handle_win32_keyboard_event(0x101, esc))
+            self.assertTrue(router._handle_win32_keyboard_event(0x101, esc))
 
     def test_right_click_cancels_globally_only_once(self) -> None:
         router = InputRouter()

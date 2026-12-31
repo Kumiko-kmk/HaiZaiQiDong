@@ -1,0 +1,14 @@
+{
+  "id": "little_mountain",
+  "name": "小山与太阳",
+  "version": 1,
+  "description": "两笔山峰和一个圆形太阳",
+  "tags": ["其他", "风景"],
+  "strokes": [
+    { "points": [[-60, 35], [-20, -25], [20, 35]] },
+    { "points": [[5, 12.5], [25, -12], [60, 35], [-60, 35]] },
+    { "segments": [
+      { "type": "arc", "center": [30, -27], "radius": 8, "closed": true }
+    ] }
+  ]
+}

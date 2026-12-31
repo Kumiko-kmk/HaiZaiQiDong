@@ -80,11 +80,8 @@ class PathDrawer:
         event_count = 0
         if end_stroke_index is None:
             end_stroke_index = total
-        for index, stroke in enumerate(preset.strokes):
-            if index < start_stroke_index:
-                continue
-            if index >= end_stroke_index:
-                break
+        for index in range(max(0, start_stroke_index), min(total, end_stroke_index)):
+            stroke = preset.strokes[index]
             if abort_event is not None and abort_event.is_set():
                 self._mouse.best_effort_release_all()
                 return event_count

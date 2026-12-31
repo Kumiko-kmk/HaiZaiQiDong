@@ -1,0 +1,45 @@
+name: 报告问题
+description: 启动失败、绘图不正确、导入或保存异常
+labels: [bug]
+body:
+  - type: input
+    id: version
+    attributes:
+      label: 使用的版本
+      description: 请填写发布版本、Actions 运行链接或源码提交号。使用源码时也请写明 Python 版本。
+      placeholder: V1.1.0 或 main 分支的提交号
+    validations:
+      required: true
+  - type: input
+    id: desktop
+    attributes:
+      label: Windows 环境
+      description: 请包括 Windows 版本、显示缩放、是否有多台显示器。
+      placeholder: Windows 11 x64，主屏 125%，副屏在左侧
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: 复现步骤
+      description: 从打开程序开始，写出使用的图案、绘制键和操作顺序。
+      placeholder: |
+        1. 打开画布
+        2. 导入……
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: 预期结果与实际表现
+      description: 如有报错，请附完整提示。可补充脱敏后的截图或可分享的最小示例。
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: 相关日志（可选）
+      description: |
+        可从 %APPDATA%\HaiZaiQiDong\logs\runtime.log 复制相关几行。
+        此处公开可见，请先移除用户名、私人路径、作品名称和屏幕坐标。
+      render: text

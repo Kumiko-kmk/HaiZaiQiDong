@@ -53,11 +53,12 @@ def filled_shapes_to_centerlines(shapes: Sequence[FilledShape]) -> list[list[Poi
         for polygons, fill_rule in shapes
     ]
     filled = _rasterize_shapes(raster_shapes, raster_width, raster_height)
-    if not filled:
+    if not any(filled):
         return []
 
     skeleton = _thin_zhang_suen(filled)
     pixel_strokes = _trace_skeleton(skeleton)
+    pixel_strokes.extend(_untraced_dots(filled, pixel_strokes))
 
     def from_raster(point: Point) -> Point:
         return (
@@ -74,38 +75,93 @@ def filled_shapes_to_centerlines(shapes: Sequence[FilledShape]) -> list[list[Poi
     return strokes
 
 
+def _untraced_dots(filled: Sequence[int], strokes: Sequence[Sequence[Point]]) -> list[list[Point]]:
+    """Preserve isolated filled components that thin to an empty 2x2 block."""
+    # Flood from one point per chain, covering the original ink connected to
+    # that chain. What remains has no representation at all in the drawing.
+    remaining = [0, *filled, 0]
+
+    def consume(y: int, seed: int) -> Point:
+        pending = [(y, seed)]
+        top = bottom = y
+        left = right = seed.bit_length() - 1
+        while pending:
+            row, bits = pending.pop()
+            span = remaining[row] & bits
+            if not span:
+                continue
+            # Fill the horizontal run, then visit both adjacent rows with
+            # the same eight-neighbor connectivity as the skeleton tracer.
+            while True:
+                adjacent = span | (span >> 1) | (span << 1)
+                expanded = adjacent & remaining[row]
+                if expanded == span:
+                    break
+                span = expanded
+            remaining[row] ^= span
+            left = min(left, (span & -span).bit_length() - 1)
+            right = max(right, span.bit_length() - 1)
+            top, bottom = min(top, row), max(bottom, row)
+            for other in (row - 1, row + 1):
+                if adjacent & remaining[other]:
+                    pending.append((other, adjacent))
+        return (left + right + 1) / 2, (top + bottom - 1) / 2
+
+    for stroke in strokes:
+        x, y = stroke[0]
+        if remaining[int(y) + 1] & (1 << int(x)):
+            consume(int(y) + 1, 1 << int(x))
+    dots = []
+    for y in range(1, len(remaining) - 1):
+        while remaining[y]:
+            dots.append([consume(y, remaining[y] & -remaining[y])])
+    return dots
+
+
 def _rasterize_shapes(
     shapes: Sequence[FilledShape],
     width: int,
     height: int,
-) -> set[tuple[int, int]]:
-    filled: set[tuple[int, int]] = set()
+) -> list[int]:
+    """One integer per scanline. A range of filled pixels is a single bitwise OR."""
+    rows = [0] * height
+    # Cap work on paths that repeatedly cross the entire raster. The source
+    # coordinate count alone does not bound the number of scanline crossings.
+    crossings_left = 2_000_000
+    seen = set()
     for polygons, fill_rule in shapes:
-        usable = [polygon for polygon in polygons if len(polygon) >= 3]
-        if not usable:
+        outline = tuple(tuple(polygon) for polygon in polygons if len(polygon) >= 3)
+        if not outline or (outline, fill_rule) in seen:
             continue
-        min_y = max(0, int(math.floor(min(point[1] for polygon in usable for point in polygon))))
-        max_y = min(
-            height - 1,
-            int(math.ceil(max(point[1] for polygon in usable for point in polygon))),
-        )
-        for pixel_y in range(min_y, max_y + 1):
-            scan_y = pixel_y + 0.5
-            events: list[tuple[float, int]] = []
-            for polygon in usable:
-                for start, end in zip(polygon, polygon[1:] + polygon[:1]):
-                    if abs(end[1] - start[1]) < 1e-12:
-                        continue
-                    low_y = min(start[1], end[1])
-                    high_y = max(start[1], end[1])
-                    if not (low_y <= scan_y < high_y):
-                        continue
-                    amount = (scan_y - start[1]) / (end[1] - start[1])
-                    x = start[0] + (end[0] - start[0]) * amount
-                    direction = 1 if end[1] > start[1] else -1
-                    events.append((x, direction))
-            if not events:
-                continue
+        seen.add((outline, fill_rule))
+        # Only traverse a non-horizontal edge on rows where it intersects
+        # a pixel center. Keep the half-open y interval used by both fill rules.
+        starts: dict[int, list[tuple[int, Point, Point]]] = {}
+        bottom = 0
+        for polygon in outline:
+            for a, b in zip(polygon, polygon[1:] + polygon[:1]):
+                if abs(b[1] - a[1]) < 1e-12:
+                    continue
+                start = max(0, math.ceil(min(a[1], b[1]) - 0.5))
+                stop = min(height, math.ceil(max(a[1], b[1]) - 0.5))
+                if stop <= start:
+                    continue
+                crossings_left -= stop - start
+                if crossings_left < 0:
+                    raise ValueError("SVG 填充轮廓交叉过多，请合并重复图层或简化路径。")
+                starts.setdefault(start, []).append((stop, a, b))
+                bottom = max(bottom, stop)
+        if not starts:
+            continue
+        active = []
+        for y in range(min(starts), bottom):
+            active = [edge for edge in active if edge[0] > y]
+            active.extend(starts.get(y, ()))
+            events = []
+            for _, a, b in active:
+                amount = (y + 0.5 - a[1]) / (b[1] - a[1])
+                x = a[0] + (b[0] - a[0]) * amount
+                events.append((x, 1 if b[1] > a[1] else -1))
             events.sort(key=lambda event: event[0])
             intervals = (
                 _evenodd_intervals(events)
@@ -113,11 +169,11 @@ def _rasterize_shapes(
                 else _nonzero_intervals(events)
             )
             for left, right in intervals:
-                first = max(0, int(math.ceil(left - 0.5)))
-                last = min(width - 1, int(math.floor(right - 0.5)))
-                for pixel_x in range(first, last + 1):
-                    filled.add((pixel_x, pixel_y))
-    return filled
+                first = max(0, math.ceil(left - 0.5))
+                last = min(width - 1, math.floor(right - 0.5))
+                if first <= last:
+                    rows[y] |= ((1 << (last - first + 1)) - 1) << first
+    return rows
 
 
 def _evenodd_intervals(events: Sequence[tuple[float, int]]) -> list[tuple[float, float]]:
@@ -151,44 +207,53 @@ def _nonzero_intervals(events: Sequence[tuple[float, int]]) -> list[tuple[float,
     return intervals
 
 
-def _neighbors(pixel: tuple[int, int], pixels: set[tuple[int, int]]) -> list[int]:
-    x, y = pixel
-    return [
-        1 if (x + offset_x, y + offset_y) in pixels else 0
-        for offset_x, offset_y in _NEIGHBOR_OFFSETS
-    ]
+def _removable_pixels(north: int, row: int, south: int, phase: int) -> int:
+    """Apply the Zhang-Suen conditions to all pixels in a row simultaneously."""
+    east, west = row >> 1, row << 1
+    if phase == 0:
+        candidates = row & ~(east & south & (north | west))
+    else:
+        candidates = row & ~(north & west & (east | south))
+    if not candidates:
+        return 0
+
+    # Exactly one 0 -> 1 transition around the eight neighbors means that
+    # all occupied neighbors are consecutive. In that case the count lies
+    # in [2, 6] iff there is both an occupied pair and an empty pair.
+    seen = filled_pair = empty_pair = 0
+    prev = north << 1
+    for curr in (north, north >> 1, east, south >> 1, south, south << 1, west, north << 1):
+        rising = curr & ~prev
+        candidates &= ~(seen & rising)
+        seen |= rising
+        filled_pair |= prev & curr
+        empty_pair |= ~(prev | curr)
+        prev = curr
+    return candidates & seen & filled_pair & empty_pair
 
 
-def _transitions(neighbors: Sequence[int]) -> int:
-    return sum(
-        1
-        for index, value in enumerate(neighbors)
-        if value == 0 and neighbors[(index + 1) % len(neighbors)] == 1
-    )
-
-
-def _thin_zhang_suen(filled: set[tuple[int, int]]) -> set[tuple[int, int]]:
-    pixels = set(filled)
-    changed = True
-    while changed:
+def _thin_zhang_suen(filled: Sequence[int]) -> set[tuple[int, int]]:
+    rows = [0, *filled, 0]
+    while True:
         changed = False
-        for first_step in (True, False):
-            removable: list[tuple[int, int]] = []
-            for pixel in pixels:
-                neighbors = _neighbors(pixel, pixels)
-                count = sum(neighbors)
-                if count < 2 or count > 6 or _transitions(neighbors) != 1:
+        for phase in (0, 1):
+            previous = rows
+            rows = previous.copy()
+            for y in range(1, len(previous) - 1):
+                if not previous[y]:
                     continue
-                north, north_east, east, south_east, south, south_west, west, north_west = neighbors
-                if first_step:
-                    if north * east * south != 0 or east * south * west != 0:
-                        continue
-                elif north * east * west != 0 or north * south * west != 0:
-                    continue
-                removable.append(pixel)
-            if removable:
-                pixels.difference_update(removable)
-                changed = True
+                remove = _removable_pixels(previous[y - 1], previous[y], previous[y + 1], phase)
+                if remove:
+                    rows[y] &= ~remove
+                    changed = True
+        if not changed:
+            break
+    pixels = set()
+    for y, row in enumerate(rows[1:-1]):
+        while row:
+            bit = row & -row
+            pixels.add((bit.bit_length() - 1, y))
+            row ^= bit
     return pixels
 
 
@@ -228,7 +293,8 @@ def _trace_skeleton(pixels: set[tuple[int, int]]) -> list[list[Point]]:
             if edge in visited:
                 continue
             stroke = _trace_edge_chain(node, neighbor, adjacency, nodes, visited)
-            if _is_meaningful_chain(stroke):
+            isolated_pair = len(adjacency[node]) == len(adjacency[neighbor]) == 1
+            if isolated_pair or _is_meaningful_chain(stroke):
                 strokes.append([(x + 0.5, y + 0.5) for x, y in stroke])
 
     for pixel in sorted(pixels):

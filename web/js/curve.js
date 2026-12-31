@@ -2,7 +2,6 @@
 
 const PREVIEW_FLATNESS_PX = 0.5;
 const PREVIEW_MAX_STEP_PX = 8.0;
-const EPS = 1e-9;
 const MAX_DEPTH = 24;
 
 function distance(a, b) {
@@ -14,40 +13,23 @@ function lerp(a, b, t) {
 }
 
 function chordHeight(point, start, end) {
-  const chord = distance(start, end);
-  if (chord < EPS) return distance(point, start);
-  const cross = Math.abs(
-    (end[0] - start[0]) * (start[1] - point[1]) - (start[0] - point[0]) * (end[1] - point[1])
-  );
-  return cross / chord;
+  const dx = end[0] - start[0];
+  const dy = end[1] - start[1];
+  const squared = dx * dx + dy * dy;
+  if (squared === 0) return distance(point, start);
+  const t = ((point[0] - start[0]) * dx + (point[1] - start[1]) * dy) / squared;
+  return distance(point, lerp(start, end, Math.max(0, Math.min(t, 1))));
 }
 
 function subdivideLine(start, end, maxStepPx) {
   const length = distance(start, end);
-  if (length <= maxStepPx + EPS) return [start, end];
+  if (length <= maxStepPx) return [start, end];
   const steps = Math.max(1, Math.ceil(length / maxStepPx));
   return Array.from({ length: steps + 1 }, (_, index) => lerp(start, end, index / steps));
 }
 
-function cubicAt(p0, p1, p2, p3, t) {
-  const u = 1 - t;
-  return [
-    u ** 3 * p0[0] + 3 * u ** 2 * t * p1[0] + 3 * u * t ** 2 * p2[0] + t ** 3 * p3[0],
-    u ** 3 * p0[1] + 3 * u ** 2 * t * p1[1] + 3 * u * t ** 2 * p2[1] + t ** 3 * p3[1],
-  ];
-}
-
-function quadraticAt(p0, p1, p2, t) {
-  const u = 1 - t;
-  return [
-    u ** 2 * p0[0] + 2 * u * t * p1[0] + t ** 2 * p2[0],
-    u ** 2 * p0[1] + 2 * u * t * p1[1] + t ** 2 * p2[1],
-  ];
-}
-
 function flattenCubic(p0, p1, p2, p3, flatnessPx, maxStepPx, depth = 0) {
-  const mid = cubicAt(p0, p1, p2, p3, 0.5);
-  const sagitta = chordHeight(mid, p0, p3);
+  const sagitta = Math.max(chordHeight(p1, p0, p3), chordHeight(p2, p0, p3));
   const span = distance(p0, p3);
   if (depth >= MAX_DEPTH || (sagitta <= flatnessPx && span <= maxStepPx)) {
     return [p0, p3];
@@ -64,8 +46,7 @@ function flattenCubic(p0, p1, p2, p3, flatnessPx, maxStepPx, depth = 0) {
 }
 
 function flattenQuadratic(p0, p1, p2, flatnessPx, maxStepPx, depth = 0) {
-  const mid = quadraticAt(p0, p1, p2, 0.5);
-  const sagitta = chordHeight(mid, p0, p2);
+  const sagitta = chordHeight(p1, p0, p2);
   const span = distance(p0, p2);
   if (depth >= MAX_DEPTH || (sagitta <= flatnessPx && span <= maxStepPx)) {
     return [p0, p2];
@@ -93,17 +74,32 @@ function flattenParametric(evaluate, tStart, tEnd, flatnessPx, maxStepPx, depth 
   return left.slice(0, -1).concat(right);
 }
 
+function flattenQuadrants(evaluate, start, end, flatnessPx, maxStepPx) {
+  const quarter = Math.PI / 2;
+  const points = [evaluate(start)];
+  const last = Math.ceil(end / quarter);
+  const stops = [];
+  for (let i = Math.floor(start / quarter) + 1; i < last; i++) stops.push(i * quarter);
+  stops.push(end);
+  for (const stop of stops) {
+    const part = flattenParametric(evaluate, start, stop, flatnessPx, maxStepPx);
+    for (let i = 1; i < part.length; i++) points.push(part[i]);
+    start = stop;
+  }
+  return points;
+}
+
 function flattenArc(segment, flatnessPx, maxStepPx) {
   const [cx, cy] = segment.center;
   const r = segment.radius;
-  let startRad = (segment.startAngle * Math.PI) / 180;
-  let endRad = (segment.endAngle * Math.PI) / 180;
+  const startRad = (segment.startAngle % 360) * Math.PI / 180;
+  let endRad = startRad + (segment.endAngle - segment.startAngle) * Math.PI / 180;
   if (segment.closed && Math.abs(segment.endAngle - segment.startAngle) >= 359.9) {
     endRad = startRad + 2 * Math.PI;
   } else if (endRad < startRad) {
     endRad += 2 * Math.PI;
   }
-  return flattenParametric(
+  return flattenQuadrants(
     (angle) => [cx + r * Math.cos(angle), cy + r * Math.sin(angle)],
     startRad,
     endRad,
@@ -114,13 +110,13 @@ function flattenArc(segment, flatnessPx, maxStepPx) {
 
 function flattenEllipse(segment, flatnessPx, maxStepPx) {
   const [cx, cy] = segment.center;
-  const rot = (segment.rotation * Math.PI) / 180;
+  const rot = (segment.rotation % 360) * Math.PI / 180;
   const cosR = Math.cos(rot);
   const sinR = Math.sin(rot);
-  let startRad = (segment.startAngle * Math.PI) / 180;
-  let endRad = (segment.endAngle * Math.PI) / 180;
+  const startRad = (segment.startAngle % 360) * Math.PI / 180;
+  let endRad = startRad + (segment.endAngle - segment.startAngle) * Math.PI / 180;
   if (endRad < startRad) endRad += 2 * Math.PI;
-  return flattenParametric(
+  return flattenQuadrants(
     (angle) => {
       const lx = segment.rx * Math.cos(angle);
       const ly = segment.ry * Math.sin(angle);
@@ -172,7 +168,7 @@ function parseSegment(raw) {
 
 function appendPoints(target, points) {
   for (const point of points) {
-    if (!target.length || distance(target[target.length - 1], point) > EPS) {
+    if (!target.length || distance(target[target.length - 1], point) > 0) {
       target.push(point);
     }
   }
@@ -188,7 +184,7 @@ function flattenSegment(segment, pen, flatnessPx, maxStepPx, includeStart) {
   if (segment.type === "polyline") {
     if (!segment.points.length) return [];
     const vertices = [...segment.points];
-    if (pen && distance(pen, vertices[0]) > EPS) vertices.unshift(pen);
+    if (pen && distance(pen, vertices[0]) > 0) vertices.unshift(pen);
     else if (pen) vertices[0] = pen;
     const out = includeStart ? [vertices[0]] : [];
     for (let i = 0; i < vertices.length - 1; i += 1) {
@@ -197,8 +193,13 @@ function flattenSegment(segment, pen, flatnessPx, maxStepPx, includeStart) {
     }
     return out;
   }
-  if (segment.type === "arc") {
-    const flattened = flattenArc(segment, flatnessPx, maxStepPx);
+  if (segment.type === "arc" || segment.type === "ellipse") {
+    const flatten = segment.type === "arc" ? flattenArc : flattenEllipse;
+    let flattened = flatten(segment, flatnessPx, maxStepPx);
+    if (pen && distance(pen, flattened[0]) > 0) {
+      const connector = subdivideLine(pen, flattened[0], maxStepPx);
+      flattened = connector.slice(0, -1).concat(flattened);
+    }
     return includeStart ? flattened : flattened.slice(1);
   }
   if (segment.type === "cubicBezier") {
@@ -209,14 +210,11 @@ function flattenSegment(segment, pen, flatnessPx, maxStepPx, includeStart) {
     const flattened = flattenQuadratic(pen, segment.c, segment.to, flatnessPx, maxStepPx);
     return includeStart ? flattened : flattened.slice(1);
   }
-  if (segment.type === "ellipse") {
-    const flattened = flattenEllipse(segment, flatnessPx, maxStepPx);
-    return includeStart ? flattened : flattened.slice(1);
-  }
   return [];
 }
 
-function flattenStroke(segments, flatnessPx = PREVIEW_FLATNESS_PX, maxStepPx = PREVIEW_MAX_STEP_PX) {
+function flattenStroke(segments, flatnessPx = PREVIEW_FLATNESS_PX,
+                       maxStepPx = PREVIEW_MAX_STEP_PX, limit = Infinity) {
   if (!segments || !segments.length) return [];
 
   const dense = [];
@@ -236,27 +234,52 @@ function flattenStroke(segments, flatnessPx = PREVIEW_FLATNESS_PX, maxStepPx = P
     const points = flattenSegment(segment, pen, flatnessPx, maxStepPx, includeStart);
     if (!points.length) continue;
 
-    if (dense.length && distance(dense[dense.length - 1], points[0]) < EPS) {
-      dense.push(...points.slice(1));
-    } else {
-      dense.push(...points);
-    }
+    appendPoints(dense, points);
+    if (dense.length > limit) throw new Error("采样点过多，请适当简化后重试。");
     pen = dense[dense.length - 1];
   }
   return dense;
 }
 
-function flattenStrokes(strokes, flatnessPx = PREVIEW_FLATNESS_PX, maxStepPx = PREVIEW_MAX_STEP_PX) {
+function flattenStrokes(strokes, flatnessPx = PREVIEW_FLATNESS_PX,
+                        maxStepPx = PREVIEW_MAX_STEP_PX, limit = Infinity) {
   const result = [];
   for (const stroke of strokes || []) {
     const segments = normalizeStroke(stroke);
-    const points = flattenStroke(segments, flatnessPx, maxStepPx);
+    const points = flattenStroke(segments, flatnessPx, maxStepPx, limit);
+    limit -= points.length;
+    if (limit < 0) throw new Error("采样点过多，请适当简化后重试。");
     if (points.length) result.push(points);
   }
   return result;
 }
 
+// A drawing may use millimetres or huge SVG user units. Estimate a visible
+// tolerance from its control box, independent of the input coordinate scale.
+function flattenForDisplay(strokes, limit) {
+  let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+  const add = ([x, y], radius = 0) => {
+    minX = Math.min(minX, x - radius);
+    maxX = Math.max(maxX, x + radius);
+    minY = Math.min(minY, y - radius);
+    maxY = Math.max(maxY, y + radius);
+  };
+  for (const stroke of strokes) {
+    for (const segment of normalizeStroke(stroke)) {
+      for (const key of ["to", "c", "c1", "c2"]) {
+        if (segment[key]) add(segment[key]);
+      }
+      if (segment.center) add(segment.center, segment.radius ?? Math.max(segment.rx, segment.ry));
+      if (segment.points) for (const point of segment.points) add(point);
+    }
+  }
+  const tolerance = Math.max(Number.EPSILON, (maxX - minX) / 1024, (maxY - minY) / 1024);
+  // Straight segments need no intermediate samples for Canvas or SVG display.
+  return flattenStrokes(strokes, tolerance, Infinity, limit);
+}
+
 window.CurveEngine = {
+  flattenForDisplay,
   flattenStroke,
   flattenStrokes,
   PREVIEW_FLATNESS_PX,

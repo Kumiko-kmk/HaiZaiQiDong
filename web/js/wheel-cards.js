@@ -5,14 +5,13 @@
  * methods setPresets / bringToFront / setEnabled plus the `cards` array.
  */
 
-const WHEEL_STEP_PX = 100; // normalized wheel distance per selection step
+const WHEEL_STEP_PX = 100; // device pixels per selection step
 const WHEEL_LINE_PX = 40; // Firefox and some mice report wheel deltas in lines
 const WHEEL_IDLE_RESET_MS = 180; // discard only an incomplete step after scrolling stops
 
 // Stage (card) layout, tuned for the small 480x297 window.
 const CARD_STEP_X = 40; // horizontal spacing per index of distance (up-right stagger)
 const CARD_STEP_Y = 30; // vertical spacing per index of distance
-const POP_X = 120; // selected card pulled horizontally to the right, out of the stack
 const FADE_INNER = 3; // |diff| fully visible below this
 const FADE_OUTER = 5; // |diff| fully hidden beyond this
 
@@ -89,6 +88,7 @@ class WheelCardMenu {
     // when the selection wraps past either end.
     this.targetIndex = 0;
     this._userInteracted = false;
+    this.reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
 
     this._scrollAccumulator = 0;
     this._wheelIdleTimeout = null;
@@ -109,6 +109,9 @@ class WheelCardMenu {
 
     this.stage = document.createElement("div");
     this.stage.className = "stage";
+    this.stage.tabIndex = 0;
+    this.stage.setAttribute("role", "group");
+    this.stage.setAttribute("aria-label", "预设卡片，上下键切换，回车预览");
 
     this.menu = document.createElement("div");
     this.menu.className = "thumbnail-nav";
@@ -127,7 +130,7 @@ class WheelCardMenu {
       if (!card) return;
       const delta = this._deltaToCard(Number(card.dataset.index));
       if (delta === 0) {
-        this.onConfirm();
+        this.onConfirm(this.selectedCard.id);
       } else {
         this._setTarget(this.targetIndex + delta, false);
       }
@@ -137,20 +140,28 @@ class WheelCardMenu {
       if (!this.enabled) return;
       const item = e.target.closest("[data-preset-index]");
       if (!item) return;
+      if (e.detail > 0) this.stage.focus({ preventScroll: true });
       const delta = this._deltaToCard(Number(item.dataset.presetIndex));
       if (delta !== 0) this._setTarget(this.targetIndex + delta, false);
     });
 
     document.addEventListener("keydown", (e) => {
       if (!this.enabled || this.cards.length === 0) return;
+      if (e.isComposing || e.altKey || e.ctrlKey || e.metaKey ||
+          document.querySelector("dialog[open]") || e.target.closest("input, textarea")) return;
       const page = this.root.closest(".page");
       if (page && !page.classList.contains("page--active")) return;
       if (e.key === "ArrowDown") {
         e.preventDefault();
+        this.stage.focus({ preventScroll: true });
         this._setTarget(this.targetIndex + 1, false);
       } else if (e.key === "ArrowUp") {
         e.preventDefault();
+        this.stage.focus({ preventScroll: true });
         this._setTarget(this.targetIndex - 1, false);
+      } else if (e.key === "Enter" && !e.repeat && !e.target.closest("button")) {
+        e.preventDefault();
+        this.onConfirm(this.selectedCard.id);
       }
     });
 
@@ -172,6 +183,10 @@ class WheelCardMenu {
 
   // --- public API (consumed by app.js) ---
 
+  get selectedCard() {
+    return this.cards.length ? this.cards[mod(this.targetIndex, this.cards.length)] : null;
+  }
+
   setPresets(presets) {
     this.cards = presets.map((preset) => ({
       id: preset.id,
@@ -179,6 +194,7 @@ class WheelCardMenu {
       description: preset.description || "简笔画预设",
       tags: Array.isArray(preset.tags) ? preset.tags : [],
       ownerTag: ownerTagForPreset(preset.tags),
+      isCustom: preset.isCustom,
       strokes: preset.strokes || [],
       // Optional card artwork; falls back to the stroke SVG preview.
       previewUrl: preset.previewUrl || "",
@@ -189,6 +205,8 @@ class WheelCardMenu {
     this._render();
     this.progress.jump(this.targetIndex);
     this.scrolling.jump(1);
+    clearTimeout(this._scrollTimeout);
+    this._scrollAccumulator = 0;
     this._userInteracted = false;
     this._update();
     if (n > 0) this._syncNavigator(mod(this.targetIndex, n), false);
@@ -203,7 +221,7 @@ class WheelCardMenu {
       return;
     }
     this.targetIndex += delta;
-    if (this._userInteracted) {
+    if (this._userInteracted && !this.reducedMotion.matches) {
       this.progress.set(this.targetIndex);
     } else {
       this.progress.jump(this.targetIndex);
@@ -214,18 +232,23 @@ class WheelCardMenu {
 
   setEnabled(enabled) {
     this.enabled = enabled;
+    this.root.inert = !enabled;
     this.root.classList.toggle("selector--disabled", !enabled);
   }
 
   // --- interaction helpers ---
 
   _onWheel(e) {
-    if (!this.enabled || this.cards.length < 2) return;
+    if (!this.enabled || this.cards.length < 2 || document.querySelector("dialog[open]")) return;
     e.preventDefault();
 
     let delta = Number(e.deltaY);
     if (!Number.isFinite(delta) || delta === 0) return;
-    if (e.deltaMode === 1) {
+    if (e.deltaMode === 0) {
+      // Chromium converts device pixels to CSS pixels at non-default DPI.
+      // Keep the fractional part for high-resolution wheels and trackpads.
+      delta = Math.round(delta * (window.devicePixelRatio || 1) * 1000) / 1000;
+    } else if (e.deltaMode === 1) {
       delta *= WHEEL_LINE_PX;
     } else if (e.deltaMode === 2) {
       delta *= Math.max(1, this.root.clientHeight);
@@ -254,6 +277,7 @@ class WheelCardMenu {
     // current animation target. Fast wheels and touchpads can therefore pass
     // through several cards without waiting for each spring to settle.
     this._scrollAccumulator -= steps * WHEEL_STEP_PX;
+    this.stage.focus({ preventScroll: true });
     this._setTarget(this.targetIndex + steps, true);
   }
 
@@ -262,15 +286,19 @@ class WheelCardMenu {
     const distance = Math.abs(virtualIndex - this.targetIndex);
     this._userInteracted = true;
     this.targetIndex = virtualIndex;
-    this.progress.set(virtualIndex);
-
-    this.scrolling.set(0);
-    if (this._scrollTimeout) clearTimeout(this._scrollTimeout);
-    const settleMs = isWheel ? 160 : Math.min(700, 260 + distance * 24);
-    this._scrollTimeout = setTimeout(() => {
-      this.scrolling.set(1);
-      this._wake();
-    }, settleMs);
+    clearTimeout(this._scrollTimeout);
+    if (this.reducedMotion.matches) {
+      this.progress.jump(virtualIndex);
+      this.scrolling.jump(1);
+    } else {
+      this.progress.set(virtualIndex);
+      this.scrolling.set(0);
+      const settleMs = isWheel ? 140 : Math.min(360, 140 + distance * 22);
+      this._scrollTimeout = setTimeout(() => {
+        this.scrolling.set(1);
+        this._wake();
+      }, settleMs);
+    }
 
     this._wake();
     const selectedIndex = mod(virtualIndex, this.cards.length);
@@ -298,7 +326,7 @@ class WheelCardMenu {
     const el = document.createElement("div");
     el.className = "card3d";
     el.dataset.index = String(index);
-    el.title = card.description;
+    el.title = `${card.name} · ${card.description}`;
     const art = card.previewUrl
       ? `<img class="card3d__img" src="${escapeCardHtml(card.previewUrl)}" alt="" draggable="false" />`
       : window.PresetPreview.buildPreviewSvg(card.strokes, 64);
@@ -312,10 +340,8 @@ class WheelCardMenu {
         <div class="card3d__art">${art}</div>
       </div>
     `;
-    if (card.previewUrl) {
-      const artElement = el.querySelector(".card3d__art");
-      artElement.classList.add("card3d__art--image");
-      artElement.style.backgroundImage = `url("${card.previewUrl}")`;
+    if (card.previewUrl && !card.isCustom) {
+      el.querySelector(".card3d__img").classList.add("card3d__img--artwork");
     }
     this.cardEls.push({ el });
     return el;
@@ -358,12 +384,13 @@ class WheelCardMenu {
         line.className = "thumbnail-nav__line";
         line.dataset.presetIndex = String(index);
         line.setAttribute("aria-label", card.name);
+        line.title = card.name;
         levels.appendChild(line);
         this.navLineEls[index] = line;
       });
       section.appendChild(levels);
       this.menu.appendChild(section);
-      this.navGroupEls.push({ el: section, ownerTag: group.ownerTag });
+      this.navGroupEls.push({ el: section, ownerTag: group.ownerTag, entries: group.entries });
     });
   }
 
@@ -377,8 +404,15 @@ class WheelCardMenu {
       if (active) line.setAttribute("aria-current", "true");
       else line.removeAttribute("aria-current");
     });
-    this.navGroupEls.forEach(({ el, ownerTag }) => {
-      el.classList.toggle("thumbnail-nav__group--active", !!card && ownerTag === card.ownerTag);
+    this.navGroupEls.forEach(({ el, ownerTag, entries }) => {
+      const selected = !!card && ownerTag === card.ownerTag;
+      el.classList.toggle("thumbnail-nav__group--active", selected);
+      // Keep every group in reach even with a large custom library.
+      const position = entries.findIndex((entry) => entry.index === index);
+      const start = Math.max(0, Math.min(position - 2, entries.length - 5));
+      entries.forEach((entry, i) => {
+        this.navLineEls[entry.index].hidden = !selected || i < start || i >= start + 5;
+      });
     });
 
     const activeLine = this.navLineEls[index];
@@ -391,7 +425,7 @@ class WheelCardMenu {
       const maxScrollTop = Math.max(0, this.menu.scrollHeight - this.menu.clientHeight);
       this.menu.scrollTo({
         top: Math.max(0, Math.min(centeredTop, maxScrollTop)),
-        behavior: smooth ? "smooth" : "auto",
+        behavior: smooth && !this.reducedMotion.matches ? "smooth" : "auto",
       });
     });
   }
@@ -448,7 +482,7 @@ class WheelCardMenu {
       const pop = closeness * s;
       // Selected card slides strictly horizontally to the right, out of the
       // stack; no vertical drift and no scaling during the pull.
-      const x = diff * CARD_STEP_X + pop * POP_X;
+      const x = diff * CARD_STEP_X;
       const y = diff * -CARD_STEP_Y;
       // Physical depth follows circular distance: cards in front (negative
       // diff, lower left) always cover cards behind. The pulled card keeps
@@ -459,7 +493,7 @@ class WheelCardMenu {
       el.style.opacity = String(opacity);
       el.style.zIndex = String(z);
       el.style.transform =
-        `translate(-50%, -50%) translate(${x.toFixed(2)}px, ${y.toFixed(2)}px)`;
+        `translate(-50%, -50%) translate(calc(${x.toFixed(2)}px + ${(pop * 82).toFixed(2)}%), ${y.toFixed(2)}px)`;
       el.classList.toggle("card3d--active", pop > 0.5);
     }
 

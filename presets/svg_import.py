@@ -6,11 +6,11 @@ import math
 import re
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
-from typing import Callable, List, Sequence, Tuple
+from typing import Callable, Iterator, List, Sequence, Tuple
 
 from core.curves.flatten import flatten_stroke
 from core.curves.segments import segment_from_dict
-from core.geometry import FLATNESS_PX
+from presets.models import MAX_CANVAS_POINTS, MAX_CANVAS_STROKES
 from presets.svg_centerline import FilledShape, filled_shapes_to_centerlines
 
 Point = Tuple[float, float]
@@ -19,16 +19,13 @@ SegmentDict = dict
 Affine = Tuple[float, float, float, float, float, float]
 IDENTITY: Affine = (1.0, 0.0, 0.0, 1.0, 0.0, 0.0)
 
-_TOKEN_RE = re.compile(
-    r"([MmLlHhVvCcSsQqTtAaZz])|(-?\d*\.?\d+(?:[eE][-+]?\d+)?)",
-)
-_TRANSFORM_RE = re.compile(
-    r"(matrix|translate|scale)\(([^)]+)\)",
-    re.IGNORECASE,
-)
-BRIDGE_GAP_FACTOR = 1.0
-MIN_BRIDGE_GAP = 0.5
-_EPS = 1e-6
+_NUMBER_RE = re.compile(r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d+)?")
+_SEPARATOR_RE = re.compile(r"[\s,]*")
+_TRANSFORM_RE = re.compile(r"([A-Za-z]+)\s*\(([^)]*)\)")
+BRIDGE_GAP_FACTOR = 0.0
+# At a displayed radius of 480 px the maximum chord error of a 64-sided
+# circle is 480 * (1 - cos(pi/64)) < 0.58 px, regardless of SVG user units.
+_STEPS_PER_TURN = 64
 
 
 @dataclass
@@ -37,16 +34,80 @@ class _StrokeRaw:
     closed: bool
 
 
-@dataclass
-class _ParseContext:
-    bridge_gap: float
-    strokes: List[_StrokeRaw]
-    open_stroke: _StrokeRaw | None = None
+def _finite_number(raw: str | float) -> float:
+    value = float(raw)
+    if not math.isfinite(value) or abs(value) > 1e9:
+        raise ValueError("SVG 坐标无效或超出范围。")
+    return value
+
+
+def _svg_root(svg_text: str) -> ET.Element:
+    if "<!ENTITY" in svg_text:
+        raise ValueError("不支持包含自定义实体的 SVG。")
+    root = ET.fromstring(svg_text)
+    if root.tag.rsplit("}", 1)[-1] != "svg":
+        raise ValueError("请选择有效的 SVG 文件。")
+    return root
+
+
+def _prepare_geometry(root: ET.Element) -> None:
+    """Discard non-rendering subtrees before both contour and centerline passes."""
+    remaining = MAX_CANVAS_POINTS
+
+    def include(element: ET.Element, depth: int, inherited: dict[str, str], parent: Affine) -> bool:
+        nonlocal remaining
+        tag = element.tag.rsplit("}", 1)[-1]
+        if tag in {"defs", "symbol", "clipPath", "mask", "pattern", "marker", "metadata", "foreignObject"}:
+            return False
+        style, _ = _resolve_element_style(element, inherited, False)
+        if (style.get("display", "").strip().lower() == "none"
+                or style.get("visibility", "").strip().lower() in {"hidden", "collapse"}
+                or _style_number(style.get("opacity"), 1) <= 0):
+            return False
+        if tag in {"path", "polygon", "rect", "circle", "ellipse", "polyline", "line"}:
+            # Keep unstyled line art, but ignore explicitly invisible drawing
+            # guides. A group can still contain children that override its paint.
+            fill = (tag != "line" and _paint_is_visible(style.get("fill", "black"))
+                    and _style_number(style.get("fill-opacity"), 1) > 0)
+            stroke = (_paint_is_visible(style.get("stroke"))
+                      and _style_number(style.get("stroke-opacity"), 1) > 0
+                      and _style_number(style.get("stroke-width"), 1) > 0)
+            if not fill and not stroke and style.keys() & {"fill", "stroke", "fill-opacity", "stroke-opacity", "stroke-width"}:
+                return False
+        if depth > 64:
+            raise ValueError("SVG 分组层级过深。")
+        matrix = _compose_affine(parent, _parse_transform_matrix(element.get("transform")))
+        if tag == "path":
+            current = start = (0.0, 0.0)
+            for cmd, args in _path_commands(element.get("d", "")):
+                end = start if cmd in "Zz" else _endpoint(cmd, args, current)
+                if cmd in "Mm":
+                    start = end
+                if cmd in "Aa":
+                    remaining -= len(_arc_points(current, end, args, matrix))
+                else:
+                    remaining -= max(1, len(args) // 2)
+                current = end
+                if remaining < 0:
+                    break
+        elif tag in {"polygon", "polyline"}:
+            remaining -= len(_parse_points_attr(element.get("points", "")))
+        elif tag in {"circle", "ellipse"}:
+            remaining -= _STEPS_PER_TURN + 1
+        elif tag in {"rect", "line"}:
+            remaining -= 5
+        if remaining < 0:
+            raise ValueError("SVG 路径过于复杂，请适当简化后重试。")
+        element[:] = [child for child in element if include(child, depth + 1, style, matrix)]
+        return True
+
+    if not include(root, 0, {}, IDENTITY):
+        raise ValueError("SVG contains no drawable strokes")
 
 
 def svg_title(svg_text: str) -> str | None:
     try:
-        root = ET.fromstring(svg_text)
+        root = _svg_root(svg_text)
     except ET.ParseError:
         return None
     for element in root.iter():
@@ -65,10 +126,11 @@ def svg_to_stroke_dicts(
     bridge_gap_factor: float = BRIDGE_GAP_FACTOR,
 ) -> List[dict]:
     """Extract and normalize SVG contours without preset metadata."""
-    root = ET.fromstring(svg_text)
+    root = _svg_root(svg_text)
+    _prepare_geometry(root)
     centerlines = _extract_filled_centerlines(root)
-    if centerlines is None:
-        strokes_raw = extract_svg_strokes(svg_text, bridge_gap_factor=bridge_gap_factor)
+    if not centerlines:
+        strokes_raw = _extract_contours(root, bridge_gap_factor)
     else:
         strokes_raw = [
             _StrokeRaw(segments=_points_to_polyline_segment(points), closed=False)
@@ -82,6 +144,8 @@ def svg_to_stroke_dicts(
     if not valid:
         raise ValueError("SVG contains no valid strokes")
 
+    if len(valid) > MAX_CANVAS_STROKES:
+        raise ValueError(f"SVG 轮廓数量过多，不能超过 {MAX_CANVAS_STROKES} 笔。")
     segment_groups = [stroke.segments for stroke in valid]
     normalized = _normalize_segment_strokes(segment_groups, target_half_extent=target_half_extent)
 
@@ -102,12 +166,36 @@ def extract_svg_strokes(
     *,
     bridge_gap_factor: float = BRIDGE_GAP_FACTOR,
 ) -> List[_StrokeRaw]:
-    root = ET.fromstring(svg_text)
-    bridge_gap = _resolve_bridge_gap(root, bridge_gap_factor=bridge_gap_factor)
-    context = _ParseContext(bridge_gap=bridge_gap, strokes=[])
-    _walk_svg_element(root, IDENTITY, context)
-    _flush_open_stroke(context)
-    return context.strokes
+    root = _svg_root(svg_text)
+    _prepare_geometry(root)
+    return _extract_contours(root, bridge_gap_factor)
+
+
+def _extract_contours(root: ET.Element, bridge_gap_factor: float) -> List[_StrokeRaw]:
+    strokes: List[_StrokeRaw] = []
+    _walk_svg_element(root, IDENTITY, strokes)
+    strokes = [stroke for stroke in strokes if _is_valid_stroke(stroke.segments)]
+    # An explicit move lifts the pen, even when the two endpoints coincide.
+    # Keep the optional join setting for callers repairing tiny tracing gaps.
+    if bridge_gap_factor <= 0 or len(strokes) < 2:
+        return strokes
+    points = [p for stroke in strokes for s in stroke.segments for p in _segment_control_points(s)]
+    gap_limit = math.hypot(*_bbox_size(points)) * min(0.006 * bridge_gap_factor, 0.01)
+    joined: List[_StrokeRaw] = []
+    for stroke in strokes:
+        if joined and not (stroke.closed or joined[-1].closed):
+            left, right = joined[-1].segments, stroke.segments
+            _, end = _stroke_endpoints(left)
+            start, _ = _stroke_endpoints(right)
+            if math.dist(end, start) <= gap_limit:
+                if right[0]["type"] == "move":
+                    if end != start:
+                        left.append({"type": "line", "to": list(start)})
+                    right = right[1:]
+                left.extend(right)
+                continue
+        joined.append(stroke)
+    return joined
 
 
 def _extract_filled_centerlines(root: ET.Element) -> list[StrokePoints] | None:
@@ -115,6 +203,7 @@ def _extract_filled_centerlines(root: ET.Element) -> list[StrokePoints] | None:
     shapes: list[FilledShape] = []
     eligible = True
     found_filled_path = False
+    point_count = 0
 
     initial_style = {
         "fill": "black",
@@ -133,7 +222,7 @@ def _extract_filled_centerlines(root: ET.Element) -> list[StrokePoints] | None:
         inherited_style: dict[str, str],
         inherited_fill_explicit: bool,
     ) -> None:
-        nonlocal eligible, found_filled_path
+        nonlocal eligible, found_filled_path, point_count
         if not eligible:
             return
         matrix = _compose_affine(parent_matrix, _parse_transform_matrix(element.get("transform")))
@@ -167,6 +256,9 @@ def _extract_filled_centerlines(root: ET.Element) -> list[StrokePoints] | None:
                 eligible = False
                 return
             polygons = _filled_element_polygons(element, tag, matrix)
+            point_count += sum(len(points) for points in polygons)
+            if point_count > MAX_CANVAS_POINTS:
+                raise ValueError("SVG 填充轮廓过于复杂，请简化图案。")
             if not polygons:
                 eligible = False
                 return
@@ -200,6 +292,7 @@ def _resolve_element_style(
         "opacity",
         "fill-opacity",
         "stroke-opacity",
+        "stroke-width",
     }
     for name in names:
         raw = element.get(name)
@@ -223,6 +316,8 @@ def _resolve_element_style(
 
 def _style_number(raw: str | None, fallback: float) -> float:
     try:
+        if raw and raw.strip().endswith("%"):
+            return float(raw.strip()[:-1]) / 100
         return float(raw) if raw is not None else fallback
     except ValueError:
         return fallback
@@ -230,7 +325,11 @@ def _style_number(raw: str | None, fallback: float) -> float:
 
 def _paint_is_visible(raw: str | None) -> bool:
     value = (raw or "").strip().lower().replace(" ", "")
-    return value not in {"", "none", "transparent", "rgba(0,0,0,0)"}
+    if value.startswith(("rgba(", "hsla(")) and value.endswith(")"):
+        return _style_number(value[:-1].rsplit(",", 1)[-1], 1) > 0
+    if value.startswith("#") and len(value) in (5, 9):
+        return not value.endswith("0" if len(value) == 5 else "00")
+    return value not in {"", "none", "transparent"}
 
 
 def _element_has_geometry(element: ET.Element, tag: str) -> bool:
@@ -254,7 +353,7 @@ def _filled_element_polygons(
 ) -> list[StrokePoints]:
     polygons: list[StrokePoints] = []
     if tag == "path":
-        for subpath in _parse_path_segments(element.get("d", ""), bridge_gap=0.0):
+        for subpath in _parse_path_segments(element.get("d", ""), matrix):
             if not subpath.closed:
                 return []
             transformed = _apply_affine_to_segments(subpath.segments, matrix)
@@ -296,90 +395,75 @@ def _filled_element_polygons(
 
 def _flatten_raw_segments(segments: Sequence[SegmentDict]) -> StrokePoints:
     typed = [segment_from_dict(segment) for segment in segments]
-    return flatten_stroke(
-        typed,
-        flatness_px=max(FLATNESS_PX, 0.75),
-        max_step_px=4.0,
-    )
+    controls = [point for segment in segments for point in _segment_control_points(segment)]
+    # Rasterization needs the shape of each curve, but no intermediate points
+    # along straight edges. Base precision on the drawing, not SVG user units.
+    tolerance = max(max(_bbox_size(controls)) / 1024, 1e-9)
+    return flatten_stroke(typed, flatness_px=tolerance, max_step_px=math.inf)
 
 
 def _walk_svg_element(
     element: ET.Element,
     parent_matrix: Affine,
-    context: _ParseContext,
-    *,
-    inherited_stroke_width: float | None = None,
+    strokes: List[_StrokeRaw],
 ) -> None:
     matrix = _compose_affine(parent_matrix, _parse_transform_matrix(element.get("transform")))
-    raw_stroke_width = element.get("stroke-width")
-    stroke_width = inherited_stroke_width
-    if raw_stroke_width is not None:
-        try:
-            stroke_width = float(raw_stroke_width)
-        except ValueError:
-            pass
-
     tag = element.tag.rsplit("}", 1)[-1]
     if tag == "path":
         d = element.get("d", "")
-        scale = _affine_scale_factor(matrix)
-        local_bridge_gap = context.bridge_gap / max(scale, _EPS)
-        for subpath in _parse_path_segments(d, bridge_gap=local_bridge_gap):
+        for subpath in _parse_path_segments(d, matrix):
             segments = _apply_affine_to_segments(subpath.segments, matrix)
-            _ingest_stroke(context, _StrokeRaw(segments=segments, closed=subpath.closed))
+            strokes.append(_StrokeRaw(segments=segments, closed=subpath.closed))
     elif tag == "line":
-        x1 = float(element.get("x1", 0))
-        y1 = float(element.get("y1", 0))
-        x2 = float(element.get("x2", 0))
-        y2 = float(element.get("y2", 0))
+        x1 = _finite_number(element.get("x1", 0))
+        y1 = _finite_number(element.get("y1", 0))
+        x2 = _finite_number(element.get("x2", 0))
+        y2 = _finite_number(element.get("y2", 0))
         points = _apply_affine([(x1, y1), (x2, y2)], matrix)
         segments = _points_to_line_segments(points)
-        _ingest_stroke(context, _StrokeRaw(segments=segments, closed=False))
+        strokes.append(_StrokeRaw(segments=segments, closed=False))
     elif tag == "polyline":
         raw = _parse_points_attr(element.get("points", ""))
         points = _apply_affine(raw, matrix)
         segments = _points_to_line_segments(points)
-        _ingest_stroke(context, _StrokeRaw(segments=segments, closed=False))
+        strokes.append(_StrokeRaw(segments=segments, closed=False))
     elif tag == "polygon":
         raw = _parse_points_attr(element.get("points", ""))
         points = _apply_affine(raw, matrix)
         segments = _points_to_line_segments(points, closed=True)
-        _ingest_stroke(context, _StrokeRaw(segments=segments, closed=True))
+        strokes.append(_StrokeRaw(segments=segments, closed=True))
     elif tag == "circle":
-        cx = float(element.get("cx", 0))
-        cy = float(element.get("cy", 0))
-        r = float(element.get("r", 0))
+        cx = _finite_number(element.get("cx", 0))
+        cy = _finite_number(element.get("cy", 0))
+        r = _finite_number(element.get("r", 0))
         if r > 0:
             points = _apply_affine(_circle_points(cx, cy, r), matrix)
             segments = _points_to_polyline_segment(points)
-            _ingest_stroke(context, _StrokeRaw(segments=segments, closed=True))
+            strokes.append(_StrokeRaw(segments=segments, closed=True))
     elif tag == "ellipse":
-        cx = float(element.get("cx", 0))
-        cy = float(element.get("cy", 0))
-        rx = float(element.get("rx", 0))
-        ry = float(element.get("ry", 0))
+        cx = _finite_number(element.get("cx", 0))
+        cy = _finite_number(element.get("cy", 0))
+        rx = _finite_number(element.get("rx", 0))
+        ry = _finite_number(element.get("ry", 0))
         if rx > 0 and ry > 0:
             points = _apply_affine(_ellipse_points(cx, cy, rx, ry), matrix)
             segments = _points_to_polyline_segment(points)
-            _ingest_stroke(context, _StrokeRaw(segments=segments, closed=True))
+            strokes.append(_StrokeRaw(segments=segments, closed=True))
     elif tag == "rect":
-        x = float(element.get("x", 0))
-        y = float(element.get("y", 0))
-        w = float(element.get("width", 0))
-        h = float(element.get("height", 0))
+        x = _finite_number(element.get("x", 0))
+        y = _finite_number(element.get("y", 0))
+        w = _finite_number(element.get("width", 0))
+        h = _finite_number(element.get("height", 0))
         if w > 0 and h > 0:
             points = _apply_affine(
                 [(x, y), (x + w, y), (x + w, y + h), (x, y + h), (x, y)],
                 matrix,
             )
             segments = _points_to_polyline_segment(points)
-            _ingest_stroke(context, _StrokeRaw(segments=segments, closed=True))
+            strokes.append(_StrokeRaw(segments=segments, closed=True))
 
     for child in element:
-        _walk_svg_element(child, matrix, context, inherited_stroke_width=stroke_width)
-
-    if tag == "g":
-        _flush_open_stroke(context)
+        _walk_svg_element(child, matrix, strokes)
 
 
 def _is_valid_stroke(segments: Sequence[SegmentDict]) -> bool:
@@ -388,314 +472,59 @@ def _is_valid_stroke(segments: Sequence[SegmentDict]) -> bool:
     return any(seg.get("type") != "move" for seg in segments)
 
 
-def _distance(a: Point, b: Point) -> float:
-    return math.hypot(b[0] - a[0], b[1] - a[1])
-
-
 def _stroke_endpoints(segments: Sequence[SegmentDict]) -> Tuple[Point, Point]:
-    start = tuple(segments[0]["to"])
-    pen: Point = start
-    for segment in segments[1:]:
-        seg_type = segment["type"]
-        if seg_type == "move":
-            pen = tuple(segment["to"])
-        elif seg_type in {"line", "cubicBezier", "quadraticBezier"}:
-            pen = tuple(segment["to"])
-        elif seg_type == "polyline":
-            points = segment.get("points") or []
-            if points:
-                pen = tuple(points[-1])
-    return start, pen
+    first, last = segments[0], segments[-1]
+    start = first["points"][0] if first["type"] == "polyline" else first["to"]
+    end = last["points"][-1] if last["type"] == "polyline" else last["to"]
+    return tuple(start), tuple(end)
 
 
-def _flush_open_stroke(context: _ParseContext) -> None:
-    if context.open_stroke is not None and _is_valid_stroke(context.open_stroke.segments):
-        context.strokes.append(context.open_stroke)
-    context.open_stroke = None
-
-
-def _bridge_segments(
-    left: Sequence[SegmentDict],
-    right: Sequence[SegmentDict],
-    *,
-    bridge_gap: float,
-) -> List[SegmentDict] | None:
-    if not left or not right:
-        return None
-    _, end_left = _stroke_endpoints(left)
-    start_right, _ = _stroke_endpoints(right)
-    gap = _distance(end_left, start_right)
-    if gap > bridge_gap:
-        return None
-    merged = list(left)
-    if gap > _EPS:
-        merged.append({"type": "line", "to": list(start_right)})
-    merged.extend(right[1:] if right and right[0].get("type") == "move" else list(right))
-    return merged
-
-
-def _ingest_stroke(context: _ParseContext, stroke: _StrokeRaw) -> None:
-    if not _is_valid_stroke(stroke.segments):
-        return
-
-    if context.open_stroke is None:
-        if stroke.closed:
-            context.strokes.append(stroke)
+def _path_commands(d: str) -> Iterator[tuple[str, list[float]]]:
+    """Read one complete command at a time, including implicit repetitions."""
+    arity = {"M": 2, "L": 2, "H": 1, "V": 1, "C": 6, "S": 4, "Q": 4, "T": 2, "A": 7, "Z": 0}
+    pos = 0
+    command = ""
+    while True:
+        pos = _SEPARATOR_RE.match(d, pos).end()
+        if pos == len(d):
             return
-        context.open_stroke = stroke
-        return
-
-    if stroke.closed:
-        _flush_open_stroke(context)
-        context.strokes.append(stroke)
-        return
-
-    if context.open_stroke.closed:
-        _flush_open_stroke(context)
-        context.open_stroke = stroke
-        return
-
-    merged = _bridge_segments(
-        context.open_stroke.segments,
-        stroke.segments,
-        bridge_gap=context.bridge_gap,
-    )
-    if merged is not None:
-        context.open_stroke = _StrokeRaw(segments=merged, closed=False)
-        return
-
-    _flush_open_stroke(context)
-    context.open_stroke = stroke
-
-
-def _affine_scale_factor(matrix: Affine) -> float:
-    a, b, c, d, _, _ = matrix
-    return (math.hypot(a, b) + math.hypot(c, d)) / 2.0
-
-
-def _iter_subpath_gaps(d: str) -> List[float]:
-    """Distances between consecutive subpath starts (M after prior geometry)."""
-    tokens = [m.group(0) for m in _TOKEN_RE.finditer(d) if m.group(0)]
-    gaps: List[float] = []
-    index = 0
-    current = (0.0, 0.0)
-    start = (0.0, 0.0)
-    cmd = "M"
-    has_geometry = False
-
-    def read_number() -> float:
-        nonlocal index
-        value = float(tokens[index])
-        index += 1
-        return value
-
-    while index < len(tokens):
-        token = tokens[index]
-        if token.isalpha():
-            cmd = token
-            index += 1
-            if cmd in {"M", "m"}:
-                x = read_number()
-                y = read_number()
-                new_start = (current[0] + x, current[1] + y) if cmd == "m" else (x, y)
-                if has_geometry:
-                    gaps.append(_distance(current, new_start))
-                current = new_start
-                start = current
-                has_geometry = False
-                cmd = "L" if cmd == "M" else "l"
-                continue
-            if cmd in {"Z", "z"}:
-                current = start
-                continue
-            continue
-
-        relative = cmd.islower()
-        upper = cmd.upper()
-        if upper == "L":
-            x = read_number()
-            y = read_number()
-            current = (current[0] + x, current[1] + y) if relative else (x, y)
-            has_geometry = True
-        elif upper == "H":
-            x = read_number()
-            current = (current[0] + x, current[1]) if relative else (x, current[1])
-            has_geometry = True
-        elif upper == "V":
-            y = read_number()
-            current = (current[0], current[1] + y) if relative else (current[0], y)
-            has_geometry = True
-        elif upper == "C":
-            read_number()
-            read_number()
-            read_number()
-            read_number()
-            x = read_number()
-            y = read_number()
-            current = (current[0] + x, current[1] + y) if relative else (x, y)
-            has_geometry = True
-        elif upper in {"S", "Q", "T"}:
-            if upper == "S":
-                read_number()
-                read_number()
-            elif upper == "Q":
-                read_number()
-                read_number()
-            x = read_number()
-            y = read_number()
-            current = (current[0] + x, current[1] + y) if relative else (x, y)
-            has_geometry = True
-        elif upper == "A":
-            read_number()
-            read_number()
-            read_number()
-            read_number()
-            read_number()
-            x = read_number()
-            y = read_number()
-            current = (current[0] + x, current[1] + y) if relative else (x, y)
-            has_geometry = True
-
-    return gaps
+        if d[pos].isalpha():
+            if not command and d[pos] not in "Mm":
+                raise ValueError("SVG 路径必须以 M 或 m 开始。")
+            command = d[pos]
+            pos += 1
+        elif not command or command in "Zz":
+            raise ValueError("SVG 路径缺少命令。")
+        upper = command.upper()
+        if upper not in arity:
+            raise ValueError(f"不支持的 SVG 路径命令：{command}")
+        values = []
+        for index in range(arity[upper]):
+            pos = _SEPARATOR_RE.match(d, pos).end()
+            if upper == "A" and index in (3, 4):
+                # SVG permits adjacent flags without a separating space.
+                if pos >= len(d) or d[pos] not in "01":
+                    raise ValueError("SVG 圆弧的方向标志必须为 0 或 1。")
+                values.append(float(d[pos]))
+                pos += 1
+            else:
+                match = _NUMBER_RE.match(d, pos)
+                if match is None:
+                    raise ValueError(f"SVG 路径命令 {command} 的参数无效。")
+                values.append(_finite_number(match.group()))
+                pos = match.end()
+        yield command, values
+        if upper == "M":
+            command = "l" if command == "m" else "L"
 
 
-def _resolve_bridge_gap(root: ET.Element, *, bridge_gap_factor: float) -> float:
-    stroke_widths: List[float] = []
-    subpath_gaps: List[float] = []
-    bbox_points: List[Point] = []
-
-    def walk(element: ET.Element, matrix: Affine, inherited_stroke_width: float | None) -> None:
-        local_matrix = _compose_affine(matrix, _parse_transform_matrix(element.get("transform")))
-        scale = _affine_scale_factor(local_matrix)
-        stroke_width = inherited_stroke_width
-        raw_stroke_width = element.get("stroke-width")
-        if raw_stroke_width is not None:
-            try:
-                stroke_width = float(raw_stroke_width)
-            except ValueError:
-                pass
-        if stroke_width is not None:
-            stroke_widths.append(stroke_width * scale)
-
-        tag = element.tag.rsplit("}", 1)[-1]
-        if tag == "path":
-            d = element.get("d", "")
-            for point in _iter_path_points(d):
-                bbox_points.append(_apply_affine_point(point, local_matrix))
-            for gap in _iter_subpath_gaps(d):
-                subpath_gaps.append(gap * scale)
-
-        for child in element:
-            walk(child, local_matrix, stroke_width)
-
-    walk(root, IDENTITY, None)
-
-    if bbox_points:
-        width, height = _bbox_size(bbox_points)
-        bbox_diag = math.hypot(width, height)
-    else:
-        bbox_diag = 0.0
-
-    if stroke_widths:
-        stroke_width = sum(stroke_widths) / len(stroke_widths)
-    elif subpath_gaps:
-        positive = sorted(gap for gap in subpath_gaps if gap > _EPS)
-        if positive:
-            min_gap = positive[0]
-            p10 = positive[min(len(positive) - 1, max(1, len(positive) // 10))]
-            p25 = positive[len(positive) // 4]
-            # Fine voids sit in the low end of the gap distribution, not the median.
-            stroke_width = min(p25, max(min_gap * 2.5, p10 * 1.5))
-        else:
-            stroke_width = 0.0
-    else:
-        stroke_width = 0.0
-
-    if bbox_diag > 0:
-        stroke_width = max(stroke_width, bbox_diag * 0.006)
-
-    return max(stroke_width * bridge_gap_factor, MIN_BRIDGE_GAP)
-
-
-def _iter_path_points(d: str) -> List[Point]:
-    tokens = [m.group(0) for m in _TOKEN_RE.finditer(d) if m.group(0)]
-    points: List[Point] = []
-    index = 0
-    current = (0.0, 0.0)
-    start = (0.0, 0.0)
-    cmd = "M"
-
-    def read_number() -> float:
-        nonlocal index
-        value = float(tokens[index])
-        index += 1
-        return value
-
-    while index < len(tokens):
-        token = tokens[index]
-        if token.isalpha():
-            cmd = token
-            index += 1
-            if cmd in {"M", "m"}:
-                x = read_number()
-                y = read_number()
-                current = (current[0] + x, current[1] + y) if cmd == "m" else (x, y)
-                start = current
-                points.append(current)
-                cmd = "L" if cmd == "M" else "l"
-                continue
-            if cmd in {"Z", "z"}:
-                current = start
-                continue
-            continue
-
-        relative = cmd.islower()
-        upper = cmd.upper()
-        if upper == "L":
-            x = read_number()
-            y = read_number()
-            current = (current[0] + x, current[1] + y) if relative else (x, y)
-            points.append(current)
-        elif upper == "H":
-            x = read_number()
-            current = (current[0] + x, current[1]) if relative else (x, current[1])
-            points.append(current)
-        elif upper == "V":
-            y = read_number()
-            current = (current[0], current[1] + y) if relative else (current[0], y)
-            points.append(current)
-        elif upper == "C":
-            read_number()
-            read_number()
-            read_number()
-            read_number()
-            x = read_number()
-            y = read_number()
-            current = (current[0] + x, current[1] + y) if relative else (x, y)
-            points.append(current)
-        elif upper in {"S", "Q", "T"}:
-            if upper == "S":
-                read_number()
-                read_number()
-            elif upper == "Q":
-                read_number()
-                read_number()
-            x = read_number()
-            y = read_number()
-            current = (current[0] + x, current[1] + y) if relative else (x, y)
-            points.append(current)
-        elif upper == "A":
-            read_number()
-            read_number()
-            read_number()
-            read_number()
-            read_number()
-            x = read_number()
-            y = read_number()
-            current = (current[0] + x, current[1] + y) if relative else (x, y)
-            points.append(current)
-
-    return points
+def _endpoint(command: str, values: list[float], current: Point) -> Point:
+    if command in "Hh":
+        return (current[0] + values[0] if command == "h" else values[0], current[1])
+    if command in "Vv":
+        return (current[0], current[1] + values[0] if command == "v" else values[0])
+    x, y = values[-2:]
+    return (current[0] + x, current[1] + y) if command.islower() else (x, y)
 
 
 def _points_to_line_segments(points: StrokePoints, *, closed: bool = False) -> List[SegmentDict]:
@@ -710,20 +539,33 @@ def _points_to_line_segments(points: StrokePoints, *, closed: bool = False) -> L
 
 
 def _points_to_polyline_segment(points: StrokePoints) -> List[SegmentDict]:
-    if len(points) < 2:
+    if not points:
         return []
     return [{"type": "polyline", "points": [list(point) for point in points]}]
 
 
+def _number_list(raw: str) -> list[float]:
+    values = []
+    pos = 0
+    while True:
+        pos = _SEPARATOR_RE.match(raw, pos).end()
+        if pos == len(raw):
+            return values
+        match = _NUMBER_RE.match(raw, pos)
+        if not match:
+            raise ValueError("SVG 数值格式无效。")
+        values.append(_finite_number(match.group()))
+        pos = match.end()
+
+
 def _parse_points_attr(raw: str) -> StrokePoints:
-    numbers = [float(value) for value in re.findall(r"-?\d*\.?\d+(?:[eE][-+]?\d+)?", raw)]
-    points: StrokePoints = []
-    for index in range(0, len(numbers) - 1, 2):
-        points.append((numbers[index], numbers[index + 1]))
-    return points
+    numbers = _number_list(raw)
+    if len(numbers) % 2:
+        raise ValueError("SVG 坐标必须成对出现。")
+    return list(zip(numbers[::2], numbers[1::2]))
 
 
-def _circle_points(cx: float, cy: float, radius: float, segments: int = 32) -> StrokePoints:
+def _circle_points(cx: float, cy: float, radius: float, segments: int = _STEPS_PER_TURN) -> StrokePoints:
     return [
         (
             cx + radius * math.cos(2 * math.pi * index / segments),
@@ -738,7 +580,7 @@ def _ellipse_points(
     cy: float,
     rx: float,
     ry: float,
-    segments: int = 48,
+    segments: int = _STEPS_PER_TURN,
 ) -> StrokePoints:
     return [
         (
@@ -753,19 +595,32 @@ def _parse_transform_matrix(raw: str | None) -> Affine:
     matrix = IDENTITY
     if not raw:
         return matrix
-    for match in _TRANSFORM_RE.finditer(raw):
+    pos = _SEPARATOR_RE.match(raw).end()
+    while pos < len(raw):
+        match = _TRANSFORM_RE.match(raw, pos)
+        if match is None:
+            raise ValueError("SVG 变换格式无效。")
         kind = match.group(1).lower()
-        parts = [float(item) for item in re.findall(r"-?\d*\.?\d+(?:[eE][-+]?\d+)?", match.group(2))]
-        if kind == "translate":
-            tx = parts[0]
-            ty = parts[1] if len(parts) > 1 else 0.0
-            matrix = _compose_affine(matrix, (1.0, 0.0, 0.0, 1.0, tx, ty))
-        elif kind == "scale":
-            sx = parts[0]
-            sy = parts[1] if len(parts) > 1 else parts[0]
-            matrix = _compose_affine(matrix, (sx, 0.0, 0.0, sy, 0.0, 0.0))
+        parts = _number_list(match.group(2))
+        if kind == "translate" and len(parts) in (1, 2):
+            local = (1.0, 0.0, 0.0, 1.0, parts[0], parts[1] if len(parts) == 2 else 0.0)
+        elif kind == "scale" and len(parts) in (1, 2):
+            local = (parts[0], 0.0, 0.0, parts[-1], 0.0, 0.0)
         elif kind == "matrix" and len(parts) == 6:
-            matrix = _compose_affine(matrix, tuple(parts))  # type: ignore[arg-type]
+            local = tuple(parts)
+        elif kind == "rotate" and len(parts) in (1, 3):
+            theta = math.radians(parts[0])
+            c, s = math.cos(theta), math.sin(theta)
+            x, y = parts[1:] if len(parts) == 3 else (0.0, 0.0)
+            local = (c, s, -s, c, x - c * x + s * y, y - s * x - c * y)
+        elif kind in {"skewx", "skewy"} and len(parts) == 1:
+            tangent = math.tan(math.radians(parts[0]))
+            local = (1.0, tangent if kind == "skewy" else 0.0,
+                     tangent if kind == "skewx" else 0.0, 1.0, 0.0, 0.0)
+        else:
+            raise ValueError(f"SVG 变换无效：{kind}")
+        matrix = _compose_affine(matrix, local)
+        pos = _SEPARATOR_RE.match(raw, match.end()).end()
     return matrix
 
 
@@ -785,7 +640,7 @@ def _compose_affine(outer: Affine, inner: Affine) -> Affine:
 def _apply_affine_point(point: Point, matrix: Affine) -> Point:
     a, b, c, d, e, f = matrix
     x, y = point
-    return a * x + c * y + e, b * x + d * y + f
+    return _finite_number(a * x + c * y + e), _finite_number(b * x + d * y + f)
 
 
 def _apply_affine(points: Sequence[Point], matrix: Affine) -> StrokePoints:
@@ -838,216 +693,118 @@ def _segment_control_points(segment: SegmentDict) -> List[Point]:
     raise ValueError(f"Unsupported segment type for bbox: {seg_type!r}")
 
 
-def _parse_path_segments(d: str, *, bridge_gap: float = MIN_BRIDGE_GAP) -> List[_StrokeRaw]:
-    tokens = [m.group(0) for m in _TOKEN_RE.finditer(d) if m.group(0)]
+def _parse_path_segments(d: str, matrix: Affine) -> List[_StrokeRaw]:
     subpaths: List[_StrokeRaw] = []
-    current_segments: List[SegmentDict] = []
-    closed = False
-    index = 0
-    current = (0.0, 0.0)
-    start = (0.0, 0.0)
-    z_anchor: Point | None = None
-    cmd = "M"
+    segments: List[SegmentDict] = []
+    current = start = (0.0, 0.0)
     prev_cmd = ""
     prev_control: Point | None = None
 
-    def read_number() -> float:
-        nonlocal index
-        value = float(tokens[index])
-        index += 1
-        return value
+    def flush(closed: bool) -> None:
+        nonlocal segments
+        if _is_valid_stroke(segments):
+            subpaths.append(_StrokeRaw(segments=segments, closed=closed))
+        segments = []
 
-    def flush_subpath(is_closed: bool) -> None:
-        nonlocal current_segments, closed
-        if _is_valid_stroke(current_segments):
-            subpaths.append(_StrokeRaw(segments=list(current_segments), closed=is_closed))
-        current_segments = []
-        closed = False
+    def control(x: float, y: float) -> Point:
+        return (current[0] + x, current[1] + y) if cmd.islower() else (x, y)
 
-    while index < len(tokens):
-        token = tokens[index]
-        if token.isalpha():
-            cmd = token
-            index += 1
-            if cmd in {"M", "m"}:
-                x = read_number()
-                y = read_number()
-                if cmd == "m":
-                    new_start = (current[0] + x, current[1] + y)
-                else:
-                    new_start = (x, y)
-                if (
-                    not current_segments
-                    and z_anchor is not None
-                    and subpaths
-                    and subpaths[-1].closed
-                    and _distance(z_anchor, new_start) <= bridge_gap
-                ):
-                    previous = subpaths.pop()
-                    current_segments = list(previous.segments)
-                    if _distance(z_anchor, new_start) > _EPS:
-                        current_segments.append({"type": "line", "to": list(new_start)})
-                    current = new_start
-                    start = tuple(current_segments[0]["to"])
-                    closed = False
-                    z_anchor = None
-                    prev_control = None
-                    cmd = "L" if cmd == "M" else "l"
-                    prev_cmd = "M"
-                    continue
-                if (
-                    current_segments
-                    and _is_valid_stroke(current_segments)
-                    and not closed
-                    and _distance(current, new_start) <= bridge_gap
-                ):
-                    if _distance(current, new_start) > _EPS:
-                        current_segments.append({"type": "line", "to": list(new_start)})
-                    current = new_start
-                    z_anchor = None
-                    prev_control = None
-                    cmd = "L" if cmd == "M" else "l"
-                    prev_cmd = "M"
-                    continue
-                if current_segments:
-                    flush_subpath(closed)
-                z_anchor = None
-                current = new_start
-                start = current
-                current_segments = [{"type": "move", "to": list(current)}]
-                prev_control = None
-                cmd = "L" if cmd == "M" else "l"
-                prev_cmd = "M"
-                continue
-            if cmd in {"Z", "z"}:
-                if current != start:
-                    current_segments.append({"type": "line", "to": list(start)})
-                    current = start
-                z_anchor = start
-                closed = True
-                flush_subpath(True)
-                current = start
-                prev_control = None
-                prev_cmd = "Z"
-                continue
-            prev_cmd = cmd
-            continue
-
-        relative = cmd.islower()
+    for cmd, args in _path_commands(d):
         upper = cmd.upper()
-
-        if upper == "L":
-            x = read_number()
-            y = read_number()
-            point = (current[0] + x, current[1] + y) if relative else (x, y)
-            current_segments.append({"type": "line", "to": list(point)})
-            current = point
+        end = start if upper == "Z" else _endpoint(cmd, args, current)
+        if upper == "M":
+            flush(False)
+            segments = [{"type": "move", "to": list(end)}]
+            start = end
             prev_control = None
-        elif upper == "H":
-            x = read_number()
-            point = (current[0] + x, current[1]) if relative else (x, current[1])
-            current_segments.append({"type": "line", "to": list(point)})
-            current = point
-            prev_control = None
-        elif upper == "V":
-            y = read_number()
-            point = (current[0], current[1] + y) if relative else (current[0], y)
-            current_segments.append({"type": "line", "to": list(point)})
-            current = point
-            prev_control = None
-        elif upper == "C":
-            c1x = read_number()
-            c1y = read_number()
-            c2x = read_number()
-            c2y = read_number()
-            x = read_number()
-            y = read_number()
-            if relative:
-                p1 = (current[0] + c1x, current[1] + c1y)
-                p2 = (current[0] + c2x, current[1] + c2y)
-                end = (current[0] + x, current[1] + y)
-            else:
-                p1 = (c1x, c1y)
-                p2 = (c2x, c2y)
-                end = (x, y)
-            current_segments.append(
-                {"type": "cubicBezier", "c1": list(p1), "c2": list(p2), "to": list(end)}
-            )
-            current = end
-            prev_control = p2
-        elif upper == "S":
-            c2x = read_number()
-            c2y = read_number()
-            x = read_number()
-            y = read_number()
-            if prev_cmd.upper() in {"C", "S"} and prev_control is not None:
-                p1 = _reflect_control(current, prev_control)
-            else:
-                p1 = current
-            if relative:
-                p2 = (current[0] + c2x, current[1] + c2y)
-                end = (current[0] + x, current[1] + y)
-            else:
-                p2 = (c2x, c2y)
-                end = (x, y)
-            current_segments.append(
-                {"type": "cubicBezier", "c1": list(p1), "c2": list(p2), "to": list(end)}
-            )
-            current = end
-            prev_control = p2
-        elif upper == "Q":
-            c1x = read_number()
-            c1y = read_number()
-            x = read_number()
-            y = read_number()
-            if relative:
-                p1 = (current[0] + c1x, current[1] + c1y)
-                end = (current[0] + x, current[1] + y)
-            else:
-                p1 = (c1x, c1y)
-                end = (x, y)
-            current_segments.append({"type": "quadraticBezier", "c": list(p1), "to": list(end)})
-            current = end
-            prev_control = p1
-        elif upper == "T":
-            x = read_number()
-            y = read_number()
-            if prev_cmd.upper() in {"Q", "T"} and prev_control is not None:
-                p1 = _reflect_control(current, prev_control)
-            else:
-                p1 = current
-            end = (current[0] + x, current[1] + y) if relative else (x, y)
-            current_segments.append({"type": "quadraticBezier", "c": list(p1), "to": list(end)})
-            current = end
-            prev_control = p1
-        elif upper == "A":
-            rx = read_number()
-            ry = read_number()
-            rotation = read_number()
-            large_arc = int(read_number())
-            sweep = int(read_number())
-            x = read_number()
-            y = read_number()
-            end = (current[0] + x, current[1] + y) if relative else (x, y)
-            arc_points = _flatten_arc(current, end, rx, ry, rotation, large_arc, sweep, FLATNESS_PX)
-            if len(arc_points) >= 2:
-                current_segments.append(
-                    {"type": "polyline", "points": [list(point) for point in arc_points]}
-                )
-                current = arc_points[-1]
+        elif upper == "Z":
+            if current != start:
+                segments.append({"type": "line", "to": list(start)})
+            flush(True)
             prev_control = None
         else:
-            raise ValueError(f"Unsupported SVG path command: {cmd}")
+            if not segments:
+                # Continuing a closed subpath starts at its original move point.
+                segments = [{"type": "move", "to": list(current)}]
+            if upper in {"L", "H", "V"}:
+                segments.append({"type": "line", "to": list(end)})
+                prev_control = None
+            elif upper in {"C", "S"}:
+                c1 = current
+                if upper == "C":
+                    c1 = control(*args[:2])
+                elif prev_cmd in {"C", "S"} and prev_control is not None:
+                    c1 = _reflect_control(current, prev_control)
+                c2 = control(*args[-4:-2])
+                segments.append({"type": "cubicBezier", "c1": list(c1), "c2": list(c2), "to": list(end)})
+                prev_control = c2
+            elif upper in {"Q", "T"}:
+                c = current
+                if upper == "Q":
+                    c = control(*args[:2])
+                elif prev_cmd in {"Q", "T"} and prev_control is not None:
+                    c = _reflect_control(current, prev_control)
+                segments.append({"type": "quadraticBezier", "c": list(c), "to": list(end)})
+                prev_control = c
+            elif upper == "A":
+                arc = _arc_points(current, end, args, matrix)
+                if len(arc) >= 2:
+                    segments.extend(_points_to_polyline_segment(arc))
+                prev_control = None
+        current = end
+        prev_cmd = upper
 
-        prev_cmd = cmd
-
-    if current_segments:
-        flush_subpath(closed)
+    flush(False)
     return subpaths
 
 
 def _reflect_control(current: Point, control: Point) -> Point:
     return (2 * current[0] - control[0], 2 * current[1] - control[1])
+
+
+def _arc_points(current: Point, end: Point, args: list[float], matrix: Affine) -> StrokePoints:
+    rx, ry, rotation, large, sweep = args[:5]
+    return _flatten_arc(current, end, rx, ry, rotation, int(large), int(sweep), matrix)
+
+
+def _arc_angles(start: float, delta: float, axes: tuple[Point, Point]) -> Iterator[float]:
+    """Sample the visible sweep, including its extrema after SVG transforms."""
+    span = abs(delta)
+    if not math.isfinite(span):
+        raise ValueError("SVG 圆弧角度无效。")
+    step = span / _STEPS_PER_TURN
+    if step == 0:
+        return
+    direction = math.copysign(1, delta)
+    # Each projected coordinate is a constant plus u*cos(t) + v*sin(t).
+    # Its extrema give both the exact tips and the size of this arc alone.
+    stops = {0.0, span}
+    radius = extent = 0.0
+    for u, v in axes:
+        amplitude = math.hypot(u, v)
+        if not math.isfinite(amplitude):
+            raise ValueError("SVG 圆弧变换超出范围。")
+        radius = max(radius, amplitude)
+        tip = math.atan2(v, u)
+        for angle in (tip, tip + math.pi):
+            offset = (direction * (angle - start)) % math.tau
+            if 1e-12 < offset < span - 1e-12:
+                stops.add(offset)
+        values = [u * math.cos(start + direction * t) + v * math.sin(start + direction * t)
+                  for t in stops]
+        extent = max(extent, max(values) - min(values))
+
+    # Linear interpolation error on a step h is at most radius*h*h/8.
+    # Match the full circle's relative error, even for a very short sweep.
+    # Cap at 64 steps plus at most four additional projected tips.
+    if radius:
+        step = max(step, math.tau / _STEPS_PER_TURN * math.sqrt(0.5 * (extent / radius)))
+    previous = 0.0
+    for stop in sorted(stops)[1:]:
+        count = max(1, math.ceil((stop - previous) / step - 1e-12))
+        for i in range(1, count + 1):
+            yield start + direction * (previous + (stop - previous) * i / count)
+        previous = stop
 
 
 def _flatten_arc(
@@ -1058,7 +815,7 @@ def _flatten_arc(
     rotation_deg: float,
     large_arc: int,
     sweep: int,
-    tolerance: float,
+    matrix: Affine = IDENTITY,
 ) -> StrokePoints:
     if start == end:
         return [start]
@@ -1078,6 +835,8 @@ def _flatten_arc(
 
     rx_sq = rx * rx
     ry_sq = ry * ry
+    if not rx_sq or not ry_sq:
+        raise ValueError("SVG 圆弧半径过小。")
     x1_sq = x1 * x1
     y1_sq = y1 * y1
     radii_scale = x1_sq / rx_sq + y1_sq / ry_sq
@@ -1115,18 +874,24 @@ def _flatten_arc(
     elif sweep == 1 and delta < 0:
         delta += 2 * math.pi
 
-    arc_length = abs(delta) * max(rx, ry)
-    segments = max(4, int(math.ceil(arc_length / max(tolerance, 0.1))))
+    # Plan in displayed coordinates, then emit local points. The common
+    # transform pass applies the actual matrix once to all segment types.
+    a, b, c, d, _, _ = matrix
+    axes = (
+        (rx * (a * cos_phi + c * sin_phi), ry * (c * cos_phi - a * sin_phi)),
+        (rx * (b * cos_phi + d * sin_phi), ry * (d * cos_phi - b * sin_phi)),
+    )
     points: StrokePoints = [start]
-    for step in range(1, segments + 1):
-        t = step / segments
-        arc_angle = theta1 + delta * t
+    for arc_angle in _arc_angles(theta1, delta, axes):
         local = (rx * math.cos(arc_angle), ry * math.sin(arc_angle))
         point = (
             cos_phi * local[0] - sin_phi * local[1] + center[0],
             sin_phi * local[0] + cos_phi * local[1] + center[1],
         )
         points.append(point)
+    if len(points) == 1:
+        return [start, end]
+    points[-1] = end
     return points
 
 
@@ -1206,13 +971,11 @@ def _normalize_segment_strokes(
     ]
     width, height = _bbox_size(flat)
     max_half = max(width, height) / 2.0
-    if max_half <= 1e-6:
+    if max_half <= 0:
         return centered
 
-    scale = target_half_extent / max_half
-
     def apply_scale(point: Point) -> Point:
-        return point[0] * scale, point[1] * scale
+        return point[0] / max_half * target_half_extent, point[1] / max_half * target_half_extent
 
     return [
         [_transform_segment_dict(segment, apply_scale) for segment in stroke]

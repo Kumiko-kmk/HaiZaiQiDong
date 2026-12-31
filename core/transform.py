@@ -88,7 +88,4 @@ def to_screen_points(
     state: TransformState,
 ) -> List[Point]:
     ax, ay = anchor
-    return [
-        (ax + transform_point(point, state)[0], ay + transform_point(point, state)[1])
-        for point in relative_points
-    ]
+    return [(ax + x, ay + y) for x, y in (transform_point(p, state) for p in relative_points)]
