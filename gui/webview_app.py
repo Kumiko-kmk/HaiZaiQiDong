@@ -99,9 +99,12 @@ def run_app() -> None:
         service.start()
 
     def on_closing() -> None:
+        _LOG.info("Closing desktop")
         service.shutdown()
         updates.put(None)
+        _LOG.info("Input and preview shutdown complete")
 
     window.events.loaded += on_loaded
     window.events.closing += on_closing
     webview.start(debug=False)
+    _LOG.info("WebView event loop finished")
