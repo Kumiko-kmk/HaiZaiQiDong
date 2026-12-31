@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import sys
 import unittest
 from unittest.mock import Mock
 
@@ -36,9 +37,6 @@ class OverlayPreviewColorTests(unittest.TestCase):
         self.assertEqual(preview._stroke_color, "#E05252")
         preview._redraw.assert_not_called()
 
-if __name__ == "__main__":
-    unittest.main()
-
     def test_moving_or_repeating_anchor_never_rebuilds_paths(self):
         preview = OverlayPreview(Mock())
         preview._canvas = Mock()
@@ -55,3 +53,25 @@ if __name__ == "__main__":
     def test_maximum_preview_size_contains_a_rotated_diagonal(self):
         preset = make_preset(points=((-30, -40), (30, 40)))
         self.assertEqual(preview_max_half_extent(preset, 0.75, fit_scale=1.0), 116)
+
+    @unittest.skipUnless(sys.platform == "win32", "needs native Tk transparency")
+    def test_native_overlay_uses_negative_coordinates_and_can_be_reused(self):
+        import tkinter as tk
+
+        root = tk.Tk()
+        root.withdraw()
+        self.addCleanup(root.destroy)
+        preview = OverlayPreview(root)
+        self.addCleanup(preview.destroy)
+        preview.show(make_preset(), TransformState(), (-25, 150))
+        root.update()
+        self.assertEqual(preview._window.winfo_x(), -25 - preview._half_extent)
+        self.assertTrue(preview._canvas.find_all())
+        preview.hide()
+        preview.show(make_preset(points=((0, 0),)), TransformState(), (250, 350))
+        root.update()
+        self.assertEqual(preview._canvas.type(preview._canvas.find_all()[0]), "oval")
+
+
+if __name__ == "__main__":
+    unittest.main()

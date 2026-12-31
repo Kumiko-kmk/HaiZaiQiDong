@@ -4,7 +4,7 @@ import json
 from unittest.mock import patch
 
 from gui.state import AppState
-from presets.registry import MAX_JSON_BYTES, PNG_SIGNATURE, PresetRegistry
+from presets.registry import MAX_JSON_BYTES, PNG_SIGNATURE
 from tests.support import RegistryTestCase, make_app_service, write_preset
 
 

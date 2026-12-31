@@ -7,7 +7,7 @@ import queue
 import threading
 from concurrent.futures import Future
 from dataclasses import replace
-from typing import Callable, Optional
+from typing import Callable
 
 from gui.tk_env import ensure_tcl_tk_env
 

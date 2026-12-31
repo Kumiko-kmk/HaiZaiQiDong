@@ -9,13 +9,12 @@ permissions:
 
 jobs:
   test:
-    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name != github.repository
     runs-on: windows-latest
     timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
-        python: ['3.10', '3.12']
+        python: ['3.10', '3.11', '3.12']
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -24,7 +23,9 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
           cache: pip
-          cache-dependency-path: requirements*.txt
+          cache-dependency-path: |
+            requirements*.txt
+            tests/browser/requirements.txt
       - name: Set up and run the desktop tests without real mouse input
         shell: pwsh
         run: |
@@ -37,11 +38,34 @@ jobs:
         run: |
           .\scripts\build.ps1
           $root = 'dist\HaiZaiQiDong\_internal'
-          foreach ($file in @('web\index.html', 'pythonnet.runtime.config',
+          foreach ($file in @('web\index.html', 'web\js\preset-search.js',
+              'web\js\app.js', 'web\css\app.css', 'pythonnet.runtime.config',
               'pythonnet\runtime\Python.Runtime.dll', '_tkinter.pyd',
               'tcl\tcl8.6\init.tcl', 'tcl\tk8.6\tk.tcl')) {
             if (-not (Test-Path (Join-Path $root $file))) { throw "Missing $file" }
           }
-          if ((Get-ChildItem "$root\presets\data\sts2_*.json").Count -ne 20) {
+          $sources = Get-ChildItem 'presets\data\sts2_*.json'
+          if (!$sources -or (Get-ChildItem "$root\presets\data\sts2_*.json").Count -ne $sources.Count) {
             throw 'Incomplete preset library'
           }
+      - name: Test the web interface with isolated presets and mock native input
+        if: matrix.python == '3.12'
+        shell: pwsh
+        run: |
+          .\.venv\Scripts\python.exe -m pip install -r tests\browser\requirements.txt
+          if ($LASTEXITCODE -ne 0) { throw 'Browser test dependencies failed to install' }
+          $env:CHROMIUM_PATH = "${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe"
+          if (-not (Test-Path $env:CHROMIUM_PATH)) {
+            Remove-Item Env:\CHROMIUM_PATH
+            .\.venv\Scripts\python.exe -m playwright install --only-shell chromium
+            if ($LASTEXITCODE -ne 0) { throw 'Chromium failed to install' }
+          }
+          .\.venv\Scripts\python.exe -m unittest -v tests.browser.workflows
+      - name: Keep the tested Windows bundle for 14 days
+        if: matrix.python == '3.12' && github.event_name == 'push'
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: HaiZaiQiDong-Windows-x64
+          path: dist/HaiZaiQiDong/
+          if-no-files-found: error
+          retention-days: 14

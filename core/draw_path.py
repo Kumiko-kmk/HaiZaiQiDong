@@ -9,7 +9,7 @@ from typing import Iterable, Iterator, List, Sequence
 from core.curves import flatten_stroke
 from core.curves.flatten import flatten_segment
 from core.curves.segments import CurveSegment, MoveSegment
-from core.geometry import FLATNESS_PX, MAX_FLATTEN_STEP_PX
+from core.geometry import MAX_FLATTEN_STEP_PX
 from core.pixel_path import Pixel, build_pixel_path
 from core.preset_fit import MAX_ZOOM, fit_scale_for_screen
 from core.transform import (
