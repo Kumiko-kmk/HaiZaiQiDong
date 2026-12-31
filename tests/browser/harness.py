@@ -24,6 +24,8 @@ class StaticFiles(SimpleHTTPRequestHandler):
 
 
 class BrowserCase(unittest.TestCase):
+    device_scale_factor = 1.25
+
     @classmethod
     def setUpClass(cls):
         server = ThreadingHTTPServer(("127.0.0.1", 0), partial(StaticFiles, directory=str(WEB_ROOT)))
@@ -60,7 +62,7 @@ class BrowserCase(unittest.TestCase):
         api = WebApi(self.service)
         api.bind_window(self.window)
         self.page = self.browser.new_page(
-            viewport={"width": 480, "height": 297}, locale="zh-CN", device_scale_factor=1.25
+            viewport={"width": 480, "height": 297}, locale="zh-CN", device_scale_factor=self.device_scale_factor
         )
         self.addCleanup(self.page.close)
         self.errors = []
