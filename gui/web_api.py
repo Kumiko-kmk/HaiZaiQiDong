@@ -83,10 +83,9 @@ class WebApi:
         return self._service.load_svg_to_canvas(Path(result[0]))
 
     def set_topmost(self, enabled: bool) -> Dict[str, Any]:
-        state = self._service.set_topmost(enabled)
-        if self._window is not None:
+        if self._window is not None and isinstance(enabled, bool):
             self._window.on_top = enabled
-        return state
+        return self._service.set_topmost(enabled)
 
     def set_draw_button(self, button: str) -> Dict[str, Any]:
         return self._service.set_draw_button(button)

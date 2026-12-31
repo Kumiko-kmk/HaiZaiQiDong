@@ -13,6 +13,29 @@ from tests.support import write_preset
 
 
 class DesktopWorkflows(BrowserCase):
+    def test_settings_survive_a_new_view_without_local_storage(self):
+        page = self.page
+        self.navigate("settings")
+        page.locator(".switch-track").click()
+        page.wait_for_function("!currentState.topmost")
+        page.locator(".draw-button-option").first.click()
+        page.wait_for_function("currentState.drawButton === 'left'")
+        page.locator('[data-theme-value="silent"]').click()
+        page.wait_for_function("currentState.previewColor === '#55B979'")
+        self.harness.overlay.set_color.assert_called_with("#55B979")
+        self.assertFalse(self.window.on_top)
+        page.evaluate("localStorage.clear()")
+        page.reload()
+        page.locator(".card3d--active").first.wait_for()
+        self.navigate("settings")
+        expect(page.locator("#topmost-switch")).not_to_be_checked()
+        expect(page.locator('input[name="draw-button"][value="left"]')).to_be_checked()
+        expect(page.locator('[data-theme-value="silent"]')).to_have_attribute("aria-pressed", "true")
+        jokes = page.evaluate("""() => [0, 12, 23, 24].map(hour =>
+          window.DailyJoke.getToday(new Date(2026, 11, 31, hour)))""")
+        self.assertEqual(len(set(jokes[:3])), 1)
+        self.assertNotEqual(jokes[2], jokes[3])
+
     def test_keyboard_search_and_confirm_exact_card(self):
         page = self.page
         initial = self.service.selected_preset

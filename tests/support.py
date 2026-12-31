@@ -91,6 +91,7 @@ def make_app_service(
     state: AppState = AppState.READY,
     preset: Preset | None = None,
     stub_settings: bool = True,
+    settings_path: Path | None = None,
 ) -> AppServiceHarness:
     """Construct AppService without starting hooks, overlays, or real input."""
 
@@ -110,7 +111,7 @@ def make_app_service(
         patch("gui.app_service.HistoryStore", return_value=Mock()),
         patch("gui.app_service.history_log_path", return_value=None),
     ):
-        service = AppService()
+        service = AppService(settings_path=settings_path)
 
     service.selected_preset = preset or make_preset()
     service.app_state = state

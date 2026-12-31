@@ -5,7 +5,6 @@ from __future__ import annotations
 import base64
 import binascii
 import logging
-import re
 import threading
 import time
 from functools import wraps
@@ -19,6 +18,7 @@ from core.history import HistoryStore
 from core.mouse_controller import MouseButton
 from core.stroke_executor import DrawSettings
 from core.preset_fit import MAX_ZOOM, MIN_ZOOM
+from core.preferences import PREVIEW_COLOR_RE, Preferences
 from core.transform import TransformState
 from gui.overlay_bridge import OverlayBridge
 from gui.state import AppState
@@ -36,7 +36,6 @@ UiNotifier = Callable[[Dict[str, Any]], None]
 WindowBoundsProvider = Callable[[], Optional[WindowBounds]]
 PRESET_PREVIEW_DIR = Path("web") / "assets" / "preset-previews"
 MAX_SVG_BYTES = 2 * 1024 * 1024
-PREVIEW_COLOR_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
 _LOG = logging.getLogger(__name__)
 
 
@@ -97,7 +96,7 @@ def _synchronized(method):
 
 
 class AppService:
-    def __init__(self) -> None:
+    def __init__(self, *, settings_path: Path | None = None) -> None:
         self.registry = get_registry()
         self.router = InputRouter()
         self.draw_controller = DrawController(
@@ -113,8 +112,11 @@ class AppService:
         self._closing = False
         self.selected_preset: Optional[Preset] = None
         self.filtered_presets: List[Preset] = []
-        self.topmost = True
-        self.draw_button = MouseButton.RIGHT
+        self._settings_path = settings_path
+        preferences = Preferences.load(settings_path)
+        self.topmost = preferences.topmost
+        self.draw_button = preferences.draw_button
+        self.preview_color = preferences.preview_color
         self._running = False
         self._ui_notifier: Optional[UiNotifier] = None
         self._window_bounds: Optional[WindowBoundsProvider] = None
@@ -131,6 +133,7 @@ class AppService:
         if self._running:
             return
         self._running = True
+        self.overlay_bridge.set_color(self.preview_color)
         self.router.start_base()
         state = self.refresh_presets()
         self._tick_thread = threading.Thread(target=self._tick_loop, daemon=True)
@@ -375,26 +378,38 @@ class AppService:
         except Exception as exc:
             return self._build_state(message=f"删除失败: {exc}")
 
+    def _save_preferences(self) -> dict:
+        if self._settings_path is not None:
+            try:
+                Preferences(self.topmost, self.draw_button, self.preview_color).save(self._settings_path)
+            except OSError:
+                _LOG.warning("Unable to save preferences", exc_info=True)
+                return self._session_state("设置仅在本次运行有效，请检查用户目录的写入权限。")
+        return self._session_state()
+
     @_synchronized
     def set_topmost(self, enabled: bool) -> Dict[str, Any]:
+        if not isinstance(enabled, bool):
+            return self._session_state("无效的置顶设置。")
         self.topmost = enabled
-        return self._build_state()
+        return self._save_preferences()
 
     @_synchronized
     def set_draw_button(self, button: str) -> Dict[str, Any]:
         try:
             self.draw_button = MouseButton(str(button).strip().lower())
         except ValueError:
-            return self._build_state(message="无效的绘制方式。")
-        return self._build_state()
+            return self._session_state("无效的绘制方式。")
+        return self._save_preferences()
 
     @_synchronized
     def set_preview_color(self, color: str) -> Dict[str, Any]:
         clean_color = str(color).strip()
         if PREVIEW_COLOR_RE.fullmatch(clean_color) is None:
-            return self._build_state(message="无效的预览颜色。")
-        self.overlay_bridge.set_color(clean_color.upper())
-        return self._build_state()
+            return self._session_state("无效的预览颜色。")
+        self.preview_color = clean_color.upper()
+        self.overlay_bridge.set_color(self.preview_color)
+        return self._save_preferences()
 
     def _tick_loop(self) -> None:
         last_position = None
@@ -596,6 +611,7 @@ class AppService:
             "strokeIndex": self._stroke_index,
             "strokeCount": len(preset.strokes) if preset else 0,
             "topmost": self.topmost,
+            "previewColor": self.preview_color,
             "drawButton": self.draw_button.value,
             "cardsEnabled": self.app_state is AppState.IDLE,
             "message": message,

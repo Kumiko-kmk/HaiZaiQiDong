@@ -2,7 +2,6 @@
  * One locally selected joke per system calendar day.
  */
 (() => {
-  const STORAGE_KEY = "haizaiqidong.daily-joke.v1";
   const JOKE_LIBRARY = Object.freeze([
     [
       "尖塔四位围在篝火旁讲笑话",
@@ -76,67 +75,12 @@
     ].join("\n"),
   ]);
 
-  let memoryRecord = null;
-
-  function localDateKey(date) {
-    const year = date.getFullYear();
-    const month = String(date.getMonth() + 1).padStart(2, "0");
-    const day = String(date.getDate()).padStart(2, "0");
-    return `${year}-${month}-${day}`;
-  }
-
-  function isValidRecord(record) {
-    return !!record &&
-      typeof record.date === "string" &&
-      Number.isInteger(record.index) &&
-      record.index >= 0 &&
-      record.index < JOKE_LIBRARY.length;
-  }
-
-  function readRecord() {
-    try {
-      const record = JSON.parse(window.localStorage.getItem(STORAGE_KEY));
-      if (isValidRecord(record)) return record;
-    } catch (_error) {
-      // WebView storage can be unavailable in restricted environments.
-    }
-    return isValidRecord(memoryRecord) ? memoryRecord : null;
-  }
-
-  function writeRecord(record) {
-    memoryRecord = record;
-    try {
-      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(record));
-    } catch (_error) {
-      // The in-memory copy still keeps the joke stable for this session.
-    }
-  }
-
-  function chooseIndex(previousIndex) {
-    const count = JOKE_LIBRARY.length;
-    if (count <= 1) return 0;
-    if (!Number.isInteger(previousIndex) || previousIndex < 0 || previousIndex >= count) {
-      return Math.floor(Math.random() * count);
-    }
-
-    // Choose among all entries except yesterday's so a date change is visible.
-    const candidate = Math.floor(Math.random() * (count - 1));
-    return candidate >= previousIndex ? candidate + 1 : candidate;
-  }
-
   function getToday(date = new Date()) {
-    const today = localDateKey(date);
-    const previous = readRecord();
-    if (previous && previous.date === today) {
-      return JOKE_LIBRARY[previous.index];
-    }
-
-    const record = {
-      date: today,
-      index: chooseIndex(previous && previous.index),
-    };
-    writeRecord(record);
-    return JOKE_LIBRARY[record.index];
+    // Rotate by local calendar date, even across private WebView sessions
+    // and daylight saving time changes.
+    const day = Math.floor(Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()) / 86400000);
+    const count = JOKE_LIBRARY.length;
+    return JOKE_LIBRARY[((day % count) + count) % count];
   }
 
   window.DailyJoke = Object.freeze({ getToday });

@@ -259,7 +259,7 @@ class CanvasPageContractTests(unittest.TestCase):
         self.assertIn('data-manage-action="edit"', app_js)
         self.assertIn('callApi("load_custom_preset_for_edit", presetId)', app_js)
         self.assertIn('callApi("update_canvas_preset", editingPresetId, payload)', app_js)
-        self.assertIn('callApi("set_preview_color", accent)', app_js)
+        self.assertIn('updateFromApi("set_preview_color", accent)', app_js)
         self.assertIn('history-item pywebview-drag-region', app_js)
         self.assertIn("W/S 缩放 · A/D 旋转 · 右键或 Esc 取消", app_js)
         self.assertIn('id="btn-import-json"', html)

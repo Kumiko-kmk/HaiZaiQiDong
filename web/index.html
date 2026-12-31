@@ -5,18 +5,6 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>HaiZaiQiDong</title>
   <link rel="icon" type="image/png" href="assets/HaiZaiQiDong.png" />
-  <script>
-    (() => {
-      let stored = null;
-      try {
-        stored = localStorage.getItem("mouse-sketch-drawer.theme");
-      } catch (_error) {
-        // Some embedded browser policies can disable local storage.
-      }
-      const valid = /^(ironclad|silent|regent|necrobinder|defect)$/.test(stored || "");
-      document.documentElement.dataset.theme = valid ? stored : "ironclad";
-    })();
-  </script>
   <link rel="stylesheet" href="css/app.css" />
 </head>
 <body>

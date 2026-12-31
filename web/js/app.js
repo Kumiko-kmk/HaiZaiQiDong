@@ -1,7 +1,6 @@
 /** Main UI controller — talks to Python via pywebview.api */
 
 const api = () => window.pywebview && window.pywebview.api;
-const THEME_STORAGE_KEY = "mouse-sketch-drawer.theme";
 const THEMES = new Set(["ironclad", "silent", "regent", "necrobinder", "defect"]);
 
 let wheelMenu = null;
@@ -14,25 +13,20 @@ let historyRevision = -1;
 let confirming = false;
 let canvasBusy = false;
 
-function applyTheme(theme, persist = true) {
+function applyTheme(theme) {
   const selected = THEMES.has(theme) ? theme : "ironclad";
   document.documentElement.dataset.theme = selected;
   document.querySelectorAll(".theme-dot").forEach((dot) => {
     dot.setAttribute("aria-pressed", String(dot.dataset.themeValue === selected));
   });
-  if (persist) {
-    try {
-      localStorage.setItem(THEME_STORAGE_KEY, selected);
-    } catch (_error) {
-      // Theme selection still applies when storage is unavailable.
-    }
-  }
-  const accent = getComputedStyle(document.documentElement)
-    .getPropertyValue("--accent")
-    .trim();
-  if (/^#[0-9a-fA-F]{6}$/.test(accent)) {
-    callApi("set_preview_color", accent);
-  }
+}
+
+function restoreTheme(color) {
+  const style = getComputedStyle(document.documentElement);
+  const theme = [...THEMES].find((name) =>
+    style.getPropertyValue("--theme-" + name).trim().toUpperCase() === color
+  );
+  applyTheme(theme);
 }
 
 function showToast(message) {
@@ -217,7 +211,10 @@ window.app = {
     if (!update) return;
     const { presets, history, ...session } = update;
     const latest = !currentState || update.revision > currentState.revision;
-    if (latest) currentState = { ...currentState, ...session };
+    if (latest) {
+      if (session.previewColor !== currentState?.previewColor) restoreTheme(session.previewColor);
+      currentState = { ...currentState, ...session };
+    }
     if (history && update.revision > historyRevision) {
       historyRevision = update.revision;
       renderHistory(history);
@@ -499,8 +496,6 @@ function initSaveDialog(selectCanvasTool) {
 }
 
 function initUi() {
-  applyTheme(document.documentElement.dataset.theme, false);
-
   canvasEditor = new window.CanvasPresetEditor(document.getElementById("sketch-canvas"), showToast);
   initDrawControls();
 
@@ -605,7 +600,10 @@ function initUi() {
 
   document.getElementById("theme-picker").addEventListener("click", (e) => {
     const dot = e.target.closest(".theme-dot");
-    if (dot) applyTheme(dot.dataset.themeValue);
+    if (!dot) return;
+    applyTheme(dot.dataset.themeValue);
+    const accent = getComputedStyle(document.documentElement).getPropertyValue("--accent").trim();
+    updateFromApi("set_preview_color", accent);
   });
 
   document.getElementById("btn-close").addEventListener("click", () => {

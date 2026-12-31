@@ -46,7 +46,10 @@ class BrowserCase(unittest.TestCase):
         self.addCleanup(screen.stop)
         self.registry = PresetRegistry(PROJECT_ROOT / "presets" / "data", self.root / "custom")
         self.harness = make_app_service(
-            registry=self.registry, state=AppState.IDLE, stub_settings=False
+            registry=self.registry,
+            state=AppState.IDLE,
+            stub_settings=False,
+            settings_path=self.root / "settings.json",
         )
         self.service = self.harness.service
         self.service.refresh_presets()

@@ -21,8 +21,8 @@ class DailyJokeUiContractTests(unittest.TestCase):
         self.assertIn("window.DailyJoke.getToday()", app)
         self.assertNotIn("joke.number", app)
         self.assertIn("new Date()", daily_joke)
-        self.assertIn("window.localStorage", daily_joke)
-        self.assertIn("Math.random()", daily_joke)
+        self.assertIn("Date.UTC", daily_joke)
+        self.assertNotIn("localStorage", daily_joke)
         self.assertEqual(daily_joke.count("].join(\"\\n\")"), 10)
 
     def test_about_and_daily_joke_confirm_buttons_use_right_aligned_actions(self) -> None:

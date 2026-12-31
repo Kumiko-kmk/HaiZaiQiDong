@@ -11,6 +11,7 @@ from pathlib import Path
 
 import webview
 
+from core.app_paths import user_data_root
 from gui.app_service import (
     WINDOW_HEIGHT,
     WINDOW_MIN_HEIGHT,
@@ -64,7 +65,7 @@ def run_app() -> None:
     if not index_html.is_file():
         raise FileNotFoundError(f"Web UI not found: {index_html}")
 
-    service = AppService()
+    service = AppService(settings_path=user_data_root() / "settings.json")
     api = WebApi(service)
     _SERVICE = service
     _API = api
@@ -84,7 +85,7 @@ def run_app() -> None:
         frameless=True,
         easy_drag=False,
         shadow=True,
-        on_top=True,
+        on_top=service.topmost,
         background_color="#F4F2EE",
     )
     _WINDOW = window
