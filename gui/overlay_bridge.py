@@ -41,24 +41,32 @@ class OverlayBridge:
             return
         self._ready.set()
 
-        def pump() -> None:
-            if self._stopping.is_set():
+        # A recursive local pump closes over itself, root and overlay. That
+        # cycle can outlive the thread and leave Python to finalize the Tcl
+        # interpreter on a WebView thread (Tcl_AsyncDelete aborts the process).
+        try:
+            root.after(0, self._pump, root, overlay)
+            root.mainloop()
+        finally:
+            try:
                 overlay.destroy()
+            finally:
                 root.destroy()
-                return
-            for _ in range(32):
-                try:
-                    job = self._jobs.get_nowait()
-                except queue.Empty:
-                    break
-                try:
-                    job(overlay)
-                except Exception:
-                    _LOG.exception("Preview update failed")
-            root.after(16, pump)
 
-        root.after(0, pump)
-        root.mainloop()
+    def _pump(self, root: tk.Tk, overlay: OverlayPreview) -> None:
+        if self._stopping.is_set():
+            root.quit()
+            return
+        for _ in range(32):
+            try:
+                job = self._jobs.get_nowait()
+            except queue.Empty:
+                break
+            try:
+                job(overlay)
+            except Exception:
+                _LOG.exception("Preview update failed")
+        root.after(16, self._pump, root, overlay)
 
     def show(self, preset: Preset, transform: TransformState, anchor: Point) -> None:
         """Only arm the global hooks after Tk successfully creates the preview."""
@@ -70,7 +78,9 @@ class OverlayBridge:
             try:
                 overlay.show(preset, replace(transform), anchor)
             except Exception as exc:
-                shown.set_exception(exc)
+                _LOG.exception("Failed to show Tk preview")
+                # Do not transfer a traceback retaining Tk widgets to the caller.
+                shown.set_exception(RuntimeError(str(exc)))
             else:
                 shown.set_result(None)
 
@@ -92,4 +102,6 @@ class OverlayBridge:
 
     def destroy(self) -> None:
         self._stopping.set()
-        self._thread.join(timeout=1)
+        self._thread.join(timeout=4)
+        if self._thread.is_alive():
+            _LOG.warning("Preview thread did not exit in time")

@@ -3,6 +3,7 @@
 Use a dedicated process because WebView2 and Tk own native event loops.
 """
 
+import gc
 import os
 import sys
 import tempfile
@@ -64,6 +65,10 @@ def main() -> None:
     ):
         webview_app.run_app()
 
+    # Provoke collection of any leaked UI cycles while the process is still alive.
+    gc.collect()
+    if webview_app._SERVICE.overlay_bridge._thread.is_alive():
+        raise AssertionError("The Tk thread did not stop")
     if errors:
         raise errors[0]
     if not completed:
