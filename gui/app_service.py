@@ -131,18 +131,19 @@ class AppService:
         self._window_bounds = provider
 
     @_synchronized
-    def start(self) -> None:
+    def start(self) -> Dict[str, Any]:
+        if self._closing:
+            raise RuntimeError("窗口已关闭。")
         if self._running:
-            return
+            return self.get_state()
         self._running = True
         self.overlay_bridge.set_color(self.preview_color)
         self.router.start_base()
-        state = self.refresh_presets()
+        # The registry has just read the library during construction.
+        state = self._use_loaded_presets()
         self._tick_thread = threading.Thread(target=self._tick_loop, daemon=True)
         self._tick_thread.start()
-        _LOG.info("Desktop ready with %d presets", len(self.filtered_presets))
-        if self._ui_notifier is not None:
-            self._ui_notifier(state)
+        return state
 
     def shutdown(self) -> None:
         with self._state_lock:
@@ -204,6 +205,9 @@ class AppService:
         if self.app_state is not AppState.IDLE:
             return self._build_state(message="请先结束当前绘制状态，再刷新预设。")
         self.registry.reload()
+        return self._use_loaded_presets()
+
+    def _use_loaded_presets(self) -> Dict[str, Any]:
         self.filtered_presets = self.registry.list_presets()
         selected_id = self.selected_preset.id if self.selected_preset else None
         self.selected_preset = next(
@@ -461,6 +465,7 @@ class AppService:
         if self.selected_preset is None:
             return self._build_state(message="请先选择简笔画预设。")
         try:
+            self.router.refresh_position()
             self.overlay_bridge.show(self.selected_preset, self.transform, self.router.position)
         except PreviewTooComplex as exc:
             self.overlay_bridge.hide()

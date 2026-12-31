@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import ctypes
 import logging
 import sys
 import threading
+from ctypes import wintypes
 from typing import Callable, Optional, Tuple
 
 from pynput import keyboard, mouse
@@ -32,6 +34,15 @@ _READY_KEYS = {ord("W"), ord("A"), ord("S"), ord("D")}
 _LOG = logging.getLogger(__name__)
 
 
+def _cursor_position() -> Optional[Point]:
+    if sys.platform != "win32":
+        return None
+    position = wintypes.POINT()
+    if ctypes.windll.user32.GetCursorPos(ctypes.byref(position)):
+        return float(position.x), float(position.y)
+    return None
+
+
 class InputRouter:
     def __init__(self) -> None:
         self._mouse_listener: Optional[mouse.Listener] = None
@@ -54,6 +65,13 @@ class InputRouter:
     def position(self) -> Point:
         with self._position_lock:
             return self._latest_position
+
+    def refresh_position(self) -> None:
+        """Include motion since startup and injected movement ignored by the hook."""
+        with self._position_lock:
+            current = _cursor_position()
+            if current is not None:
+                self._latest_position = current
 
     def start_base(self) -> None:
         if self._mouse_listener is None:

@@ -651,13 +651,7 @@ function initUi() {
   });
 }
 
-function waitForApi() {
-  if (api()) {
-    initUi();
-    updateFromApi("get_state");
-    return;
-  }
-  setTimeout(waitForApi, 50);
-}
-
-waitForApi();
+// The shell delivers the initial library once, after the API is ready. A
+// second request here can return after a fast close has destroyed WebView2.
+if (api()?.get_state) initUi();
+else window.addEventListener("pywebviewready", initUi, { once: true });

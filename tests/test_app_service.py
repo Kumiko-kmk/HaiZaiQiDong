@@ -197,6 +197,16 @@ class AppServiceTerminationTests(unittest.TestCase):
         self.assertEqual(service.app_state, AppState.READY)
         controller.start.assert_not_called()
 
+    @patch("core.input_router._cursor_position", side_effect=[(-300, 20), (615, 330), None])
+    def test_keyboard_preview_refreshes_position_even_without_a_move_event(self, _cursor):
+        router = InputRouter()
+        ctx = make_app_service(router=router, state=AppState.IDLE)
+        for actual in ((-300, 20), (615, 330), (615, 330)):
+            ctx.service.confirm_card()
+            self.assertEqual(ctx.overlay.show.call_args.args[-1], actual)
+            self.assertEqual(router.position, actual)
+            ctx.service.cancel_action()
+
     @patch("core.preset_fit.get_screen_size", return_value=(1920, 1080))
     def test_confirm_uses_visible_card_and_cancel_is_idempotent(self, _screen):
         service, router, _controller = self._make_service()

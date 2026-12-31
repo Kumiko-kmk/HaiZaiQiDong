@@ -38,17 +38,17 @@ def _resource_dir() -> Path:
 def _notify_ui(state: dict) -> None:
     if _WINDOW is None:
         return
-    try:
-        payload = json.dumps(state, ensure_ascii=False, allow_nan=False)
-        _WINDOW.run_js(f"window.app && window.app.onStateUpdate({payload})")
-    except Exception:
-        _LOG.exception("Unable to update the WebView")
+    payload = json.dumps(state, ensure_ascii=False, allow_nan=False)
+    _WINDOW.run_js(f"window.app && window.app.onStateUpdate({payload})")
 
 
 def _dispatch_updates(updates: queue.SimpleQueue) -> None:
     """WebView calls are synchronous. Keep them off the input and draw threads."""
     while (state := updates.get()) is not None:
-        _notify_ui(state)
+        try:
+            _notify_ui(state)
+        except Exception:
+            _LOG.exception("Unable to update the WebView")
 
 
 def _native_bounds(handle: int):
@@ -110,8 +110,13 @@ def run_app() -> None:
             # Capture the HWND once. The low-level hook must not call into WebView2.
             handle = window.native.Handle.ToInt64()
             service.set_window_bounds_provider(lambda: _native_bounds(handle))
-            service.start()
+            state = service.start()
+            if not stopped:
+                _notify_ui(state)
+                _LOG.info("Desktop ready with %d presets", state["libraryCount"])
         except Exception as exc:
+            if stopped:
+                return
             _LOG.exception("Unable to start desktop services")
             startup_errors.append(RuntimeError(str(exc)))
             window.destroy()

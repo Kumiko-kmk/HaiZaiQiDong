@@ -78,6 +78,8 @@ class BrowserCase(unittest.TestCase):
             "window.pywebview = { api: Object.fromEntries("
             + repr(methods)
             + ".map(name => [name, (...args) => window.dispatch(name, ...args)])) };"
+            + "window.addEventListener('DOMContentLoaded', async () => {"
+            + "window.app.onStateUpdate(await window.pywebview.api.get_state()); });"
         )
         self.page.goto(self.url)
         self.page.locator(".card3d--active").first.wait_for()

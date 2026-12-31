@@ -14,6 +14,7 @@ from gui.web_api import WebApi
 class WebViewTests(unittest.TestCase):
     def setUp(self):
         self.service = Mock(topmost=False)
+        self.service.start.return_value = {"libraryCount": 20}
         self.window = Mock()
         self.window.events = SimpleNamespace(**{
             name: Event(self.window, True) for name in ("initialized", "loaded", "closing")
@@ -43,6 +44,7 @@ class WebViewTests(unittest.TestCase):
             self.assertFalse(events.initialized.set("edgechromium"))
             events.loaded.set()
             self.service.start.assert_called_once()
+            self.window.run_js.assert_called_once()
             api = webview_app._API
             api.set_canvas_draft(True, 42)
             api.set_canvas_draft(False, 41)  # late delivery from a previous save
