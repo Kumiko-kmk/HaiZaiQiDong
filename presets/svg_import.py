@@ -536,7 +536,7 @@ def _points_to_line_segments(points: StrokePoints, *, closed: bool = False) -> L
 
 
 def _points_to_polyline_segment(points: StrokePoints) -> List[SegmentDict]:
-    if len(points) < 2:
+    if not points:
         return []
     return [{"type": "polyline", "points": [list(point) for point in points]}]
 
@@ -921,13 +921,11 @@ def _normalize_segment_strokes(
     ]
     width, height = _bbox_size(flat)
     max_half = max(width, height) / 2.0
-    if max_half <= 1e-6:
+    if max_half <= 0:
         return centered
 
-    scale = target_half_extent / max_half
-
     def apply_scale(point: Point) -> Point:
-        return point[0] * scale, point[1] * scale
+        return point[0] / max_half * target_half_extent, point[1] / max_half * target_half_extent
 
     return [
         [_transform_segment_dict(segment, apply_scale) for segment in stroke]

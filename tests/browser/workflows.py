@@ -14,6 +14,15 @@ from tests.support import write_preset
 
 
 class DesktopWorkflows(BrowserCase):
+    def test_small_polyline_steps_keep_both_endpoints_in_the_card(self):
+        paths = self.page.evaluate("""() => [1e-8, 1, 10000].map(size =>
+          window.PresetPreview.buildPreviewSvg([{
+            points: Array.from({length: 81}, (_, i) => [(i - 40) * size / 40, 0])
+          }]))""")
+        self.assertEqual(len(set(paths)), 1)
+        self.assertIn("M6.00,24.00", paths[0])
+        self.assertIn("L42.00,24.00", paths[0])
+
     def test_curve_renderer_keeps_partial_ellipse_tips_and_arc_starts(self):
         extents = self.page.evaluate("""() => [0, -20, 340].map(startAngle => {
           const points = window.CurveEngine.flattenStroke([

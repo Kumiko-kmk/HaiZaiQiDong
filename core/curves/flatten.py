@@ -17,7 +17,6 @@ from core.curves.segments import (
 )
 
 Point = tuple[float, float]
-_EPS = 1e-9
 _MAX_DEPTH = 24
 
 
@@ -41,7 +40,7 @@ def _chord_height(point: Point, start: Point, end: Point) -> float:
     # back beyond either endpoint as well as curves with zero-length chords.
     dx, dy = end[0] - start[0], end[1] - start[1]
     squared = dx * dx + dy * dy
-    if squared < _EPS * _EPS:
+    if squared == 0:
         return _distance(point, start)
     t = ((point[0] - start[0]) * dx + (point[1] - start[1]) * dy) / squared
     return _distance(point, _lerp(start, end, max(0.0, min(t, 1.0))))
@@ -49,13 +48,13 @@ def _chord_height(point: Point, start: Point, end: Point) -> float:
 
 def _append_points(target: List[Point], points: Sequence[Point]) -> None:
     for point in points:
-        if not target or _distance(target[-1], point) > _EPS:
+        if not target or target[-1] != point:
             target.append(point)
 
 
 def _subdivide_line(start: Point, end: Point, max_step_px: float) -> List[Point]:
     length = _distance(start, end)
-    if length <= max_step_px + _EPS:
+    if length <= max_step_px:
         return [start, end]
     steps = max(1, int(math.ceil(length / max_step_px)))
     return [_lerp(start, end, index / steps) for index in range(steps + 1)]
@@ -250,7 +249,7 @@ def flatten_segment(
         if not segment.points:
             return []
         vertices: List[Point] = list(segment.points)
-        if pen is not None and _distance(pen, vertices[0]) > _EPS:
+        if pen is not None and pen != vertices[0]:
             vertices.insert(0, pen)
         elif pen is not None:
             vertices[0] = pen
@@ -260,7 +259,7 @@ def flatten_segment(
         if include_start:
             out.append(vertices[0])
         for start, end in zip(vertices[:-1], vertices[1:]):
-            if _distance(start, end) < _EPS:
+            if start == end:
                 continue
             edge = _subdivide_line(start, end, max_step_px)
             _append_points(out, edge[1:])
@@ -269,7 +268,7 @@ def flatten_segment(
     if isinstance(segment, (ArcSegment, EllipseSegment)):
         flatten = _flatten_arc if isinstance(segment, ArcSegment) else _flatten_ellipse
         flattened = flatten(segment, flatness_px=flatness_px, max_step_px=max_step_px)
-        if pen is not None and _distance(pen, flattened[0]) > _EPS:
+        if pen is not None and pen != flattened[0]:
             # An arc defines its own start, unlike a Bezier. Preserve the
             # connector in both the sparse preview and the dense mouse path.
             connector = _subdivide_line(pen, flattened[0], max_step_px)
@@ -339,7 +338,7 @@ def flatten_stroke(
         if not points:
             continue
 
-        if dense and _distance(dense[-1], points[0]) < _EPS:
+        if dense and dense[-1] == points[0]:
             dense.extend(points[1:])
         else:
             dense.extend(points)

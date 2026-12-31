@@ -39,6 +39,18 @@ def rectangle_preset(preset_id: str, width: float, height: float) -> Preset:
 
 
 class PresetFitTests(unittest.TestCase):
+    def test_tiny_polyline_steps_are_preserved_at_screen_scale(self):
+        for size in (1e-8, 1e-4, 10, 1e5):
+            points = [[i * size / 40, 0] for i in range(-40, 41)]
+            preset = Preset.from_dict({"id": "fine", "strokes": [{"points": points}]})
+            transform = TransformState.with_scale(fit_scale_for_preset(preset, 1920, 1080))
+            args = (preset.strokes[0].segments, (0, 0), transform, .75)
+            preview = build_stroke_screen_points(*args, max_step_px=math.inf)
+            actual = list(iter_stroke_screen_points(*args))
+            self.assertEqual(len(preview), len(points))
+            self.assertEqual((preview[0], preview[-1]), (actual[0], actual[-1]))
+            self.assertAlmostEqual(preview[-1][0] - preview[0][0], 480)
+
     def test_preview_and_draw_keep_disjoint_arc_starts_and_thin_ellipse_turns(self):
         for angles, move in [((0, 90), True), ((-20, 70), False), ((340, 70), True)]:
             for curve in [dict(type="ellipse", rx=100, ry=0.1), dict(type="arc", radius=100)]:

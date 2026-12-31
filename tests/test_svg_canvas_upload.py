@@ -96,6 +96,24 @@ class SvgContourParserTests(unittest.TestCase):
         self.assertAlmostEqual(points[0][0], -60.0, places=3)
         self.assertAlmostEqual(points[1][0], 60.0, places=3)
 
+    def test_fill_can_produce_both_a_centerline_and_an_isolated_dot(self):
+        strokes = svg_to_stroke_dicts(
+            '<svg><path fill="black" d="M0 0H100V20H0Z M150 0H170V20H150Z"/></svg>'
+        )
+        line, dot = [stroke["segments"][0]["points"] for stroke in strokes]
+        self.assertEqual(len(line), 2)
+        self.assertEqual(dot, [[60, 0]])
+
+    def test_overlapping_filled_shapes_can_reduce_to_one_dot(self):
+        svg = ('<svg fill="black"><path d="M0 0H100V100H0Z"/>'
+               + '<rect width="100" height="100"/>' * 999 + '</svg>')
+        [dot] = svg_to_stroke_dicts(svg)
+        self.assertEqual(dot["segments"], [{"type": "polyline", "points": [[0, 0]]}])
+
+    def test_small_svg_units_are_normalized_before_rounding(self):
+        [stroke] = svg_to_stroke_dicts('<svg><path d="M0 0 L1e-8 0"/></svg>')
+        self.assertEqual([s["to"] for s in stroke["segments"]], [[-60, 0], [60, 0]])
+
     def test_implicit_fill_basic_shape_keeps_existing_contour_behavior(self) -> None:
         strokes = svg_to_stroke_dicts('<svg><circle cx="10" cy="10" r="8" /></svg>')
         points = strokes[0]["segments"][0]["points"]

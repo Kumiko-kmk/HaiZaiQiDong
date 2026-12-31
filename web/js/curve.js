@@ -2,7 +2,6 @@
 
 const PREVIEW_FLATNESS_PX = 0.5;
 const PREVIEW_MAX_STEP_PX = 8.0;
-const EPS = 1e-9;
 const MAX_DEPTH = 24;
 
 function distance(a, b) {
@@ -17,14 +16,14 @@ function chordHeight(point, start, end) {
   const dx = end[0] - start[0];
   const dy = end[1] - start[1];
   const squared = dx * dx + dy * dy;
-  if (squared < EPS * EPS) return distance(point, start);
+  if (squared === 0) return distance(point, start);
   const t = ((point[0] - start[0]) * dx + (point[1] - start[1]) * dy) / squared;
   return distance(point, lerp(start, end, Math.max(0, Math.min(t, 1))));
 }
 
 function subdivideLine(start, end, maxStepPx) {
   const length = distance(start, end);
-  if (length <= maxStepPx + EPS) return [start, end];
+  if (length <= maxStepPx) return [start, end];
   const steps = Math.max(1, Math.ceil(length / maxStepPx));
   return Array.from({ length: steps + 1 }, (_, index) => lerp(start, end, index / steps));
 }
@@ -169,7 +168,7 @@ function parseSegment(raw) {
 
 function appendPoints(target, points) {
   for (const point of points) {
-    if (!target.length || distance(target[target.length - 1], point) > EPS) {
+    if (!target.length || distance(target[target.length - 1], point) > 0) {
       target.push(point);
     }
   }
@@ -185,7 +184,7 @@ function flattenSegment(segment, pen, flatnessPx, maxStepPx, includeStart) {
   if (segment.type === "polyline") {
     if (!segment.points.length) return [];
     const vertices = [...segment.points];
-    if (pen && distance(pen, vertices[0]) > EPS) vertices.unshift(pen);
+    if (pen && distance(pen, vertices[0]) > 0) vertices.unshift(pen);
     else if (pen) vertices[0] = pen;
     const out = includeStart ? [vertices[0]] : [];
     for (let i = 0; i < vertices.length - 1; i += 1) {
@@ -197,7 +196,7 @@ function flattenSegment(segment, pen, flatnessPx, maxStepPx, includeStart) {
   if (segment.type === "arc" || segment.type === "ellipse") {
     const flatten = segment.type === "arc" ? flattenArc : flattenEllipse;
     let flattened = flatten(segment, flatnessPx, maxStepPx);
-    if (pen && distance(pen, flattened[0]) > EPS) {
+    if (pen && distance(pen, flattened[0]) > 0) {
       const connector = subdivideLine(pen, flattened[0], maxStepPx);
       flattened = connector.slice(0, -1).concat(flattened);
     }
@@ -274,7 +273,7 @@ function flattenForDisplay(strokes, limit) {
       if (segment.points) for (const point of segment.points) add(point);
     }
   }
-  const tolerance = Math.max(1e-9, (maxX - minX) / 1024, (maxY - minY) / 1024);
+  const tolerance = Math.max(Number.EPSILON, (maxX - minX) / 1024, (maxY - minY) / 1024);
   // Straight segments need no intermediate samples for Canvas or SVG display.
   return flattenStrokes(strokes, tolerance, Infinity, limit);
 }
