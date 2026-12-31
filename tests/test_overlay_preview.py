@@ -3,7 +3,10 @@ from __future__ import annotations
 import unittest
 from unittest.mock import Mock
 
+from core.draw_path import preview_max_half_extent
+from core.transform import TransformState
 from gui.overlay_preview import OverlayPreview
+from tests.support import make_preset
 
 
 class OverlayPreviewColorTests(unittest.TestCase):
@@ -18,7 +21,7 @@ class OverlayPreviewColorTests(unittest.TestCase):
         preview.set_color("#55B979")
 
         self.assertEqual(preview._stroke_color, "#55B979")
-        preview._redraw.assert_called_once_with((12.0, 34.0))
+        preview._redraw.assert_called_once_with()
 
     def test_hidden_preview_only_stores_new_color(self) -> None:
         preview = object.__new__(OverlayPreview)
@@ -35,3 +38,20 @@ class OverlayPreviewColorTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+    def test_moving_or_repeating_anchor_never_rebuilds_paths(self):
+        preview = OverlayPreview(Mock())
+        preview._canvas = Mock()
+        preview._window = Mock()
+        preview._apply_canvas_size = Mock()
+        preview.show(make_preset(), TransformState(), (25, 50))
+        preview.update_position((-200, 400))
+        preview.update_position((-200, 400))
+        self.assertEqual(preview._window.geometry.call_count, 2)
+        self.assertEqual(preview._canvas.create_line.call_count, 1)
+        preview.set_transform(TransformState(rotation_deg=90))
+        self.assertEqual(preview._canvas.create_line.call_count, 2)
+
+    def test_maximum_preview_size_contains_a_rotated_diagonal(self):
+        preset = make_preset(points=((-30, -40), (30, 40)))
+        self.assertEqual(preview_max_half_extent(preset, 0.75, fit_scale=1.0), 116)

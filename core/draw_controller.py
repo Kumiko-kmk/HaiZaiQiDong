@@ -57,11 +57,7 @@ class DrawController:
         self._history = history or HistoryStore()
         self._cancel_event = threading.Event()
         self._thread: Optional[threading.Thread] = None
-        self._session: Optional[DrawSession] = None
-        self._stroke_index = 0
-        self._on_progress: Optional[ProgressCallback] = None
-        self._on_finish: Optional[FinishCallback] = None
-        self._started_at = 0.0
+        self._lock = threading.RLock()
 
     @property
     def history(self) -> HistoryStore:
@@ -69,7 +65,8 @@ class DrawController:
 
     @property
     def is_active(self) -> bool:
-        return self._thread is not None and self._thread.is_alive()
+        with self._lock:
+            return self._thread is not None and self._thread.is_alive()
 
     def start(
         self,
@@ -79,59 +76,77 @@ class DrawController:
         on_finish: Optional[FinishCallback] = None,
         start_stroke_index: int = 0,
     ) -> bool:
-        if self.is_active:
-            return False
-        self._session = session
-        self._stroke_index = start_stroke_index
-        self._on_progress = on_progress
-        self._on_finish = on_finish
-        self._cancel_event.clear()
-        self._started_at = time.perf_counter()
-        self._thread = threading.Thread(target=self._run, daemon=True, name="stroke-drawer")
-        self._thread.start()
-        return True
+        with self._lock:
+            if self.is_active:
+                return False
+            self._cancel_event.clear()
+            self._thread = threading.Thread(
+                target=self._run,
+                args=(session, start_stroke_index, on_progress, on_finish),
+                daemon=True,
+                name="stroke-drawer",
+            )
+            self._thread.start()
+            return True
 
     def cancel(self) -> None:
+        # This runs on the Windows low-level hook thread. Sending an input event
+        # here can deadlock with the drawing worker waiting on the same hook.
+        # The worker owns the mouse and releases it in its finally block.
         self._cancel_event.set()
-        self._mouse.best_effort_release_all()
 
-    def _run(self) -> None:
+    def shutdown(self) -> None:
+        self.cancel()
+        with self._lock:
+            worker = self._thread
+        if worker is not None and worker is not threading.current_thread():
+            worker.join(timeout=2)
+            if worker.is_alive():
+                _LOG.warning("Drawing thread did not stop before shutdown")
+                self._mouse.best_effort_release_all()
+
+    def _run(
+        self,
+        session: DrawSession,
+        stroke_index: int,
+        on_progress: Optional[ProgressCallback],
+        on_finish: Optional[FinishCallback],
+    ) -> None:
+        started_at = time.perf_counter()
         outcome = DrawOutcome.FAILED
         failure_code: str | None = None
         message = ""
         event_count = 0
-        session = self._session
         try:
-            if session is None:
-                failure_code = "missing_session"
-                message = "绘制会话不存在。"
+            if self._cancel_event.is_set():
+                outcome = DrawOutcome.CANCELLED
+                message = "绘制已取消。"
                 return
-
             total = len(session.preset.strokes)
             self._mouse.ensure_pen_up(gap_sec=PEN_UP_GAP_SEC)
-            while self._stroke_index < total:
+            while stroke_index < total:
                 if self._cancel_event.is_set():
                     outcome = DrawOutcome.CANCELLED
                     message = "绘制已取消。"
                     return
 
-                if self._on_progress is not None:
-                    self._on_progress(self._stroke_index + 1, total)
+                if on_progress is not None:
+                    on_progress(stroke_index + 1, total)
 
                 event_count += self._drawer.draw_single_stroke(
                     session.preset,
                     session.anchor,
                     session.settings,
-                    self._stroke_index,
+                    stroke_index,
                     abort_event=self._cancel_event,
                 )
-                self._stroke_index += 1
+                stroke_index += 1
 
                 if self._cancel_event.is_set():
                     outcome = DrawOutcome.CANCELLED
                     message = "绘制已取消。"
                     return
-                if self._stroke_index < total and session.settings.stroke_pause_ms > 0:
+                if stroke_index < total and session.settings.stroke_pause_ms > 0:
                     if self._cancel_event.wait(session.settings.stroke_pause_ms / 1000.0):
                         outcome = DrawOutcome.CANCELLED
                         message = "绘制已取消。"
@@ -153,7 +168,7 @@ class DrawController:
             _LOG.exception("Unhandled drawing failure")
         finally:
             self._mouse.best_effort_release_all()
-            duration = max(0.0, time.perf_counter() - self._started_at)
+            duration = max(0.0, time.perf_counter() - started_at)
             result = DrawResult(
                 outcome=outcome,
                 duration_sec=duration,
@@ -161,10 +176,7 @@ class DrawController:
                 message=message,
                 event_count=event_count,
             )
-            self._thread = None
-            self._cancel_event.clear()
-
-            if session is not None:
+            try:
                 self._history.add(
                     HistoryEntry(
                         timestamp=datetime.now(),
@@ -181,13 +193,13 @@ class DrawController:
                         event_count=event_count,
                     )
                 )
+            except Exception:
+                _LOG.exception("Unable to record draw history")
 
-            on_finish = self._on_finish
+            with self._lock:
+                self._thread = None
             if on_finish is not None:
                 try:
                     on_finish(result)
                 except Exception:
                     _LOG.exception("Draw finish callback failed")
-
-            self._session = None
-            self._stroke_index = 0

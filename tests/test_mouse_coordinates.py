@@ -19,6 +19,12 @@ class MouseCoordinateTests(unittest.TestCase):
         self.assertEqual(normalize_absolute_coordinate(-1920, -1920, 3840), 0)
         self.assertEqual(normalize_absolute_coordinate(1919, -1920, 3840), 65535)
 
+    def test_each_physical_pixel_round_trips_on_common_virtual_desktops(self):
+        for origin, width in [(0, 1920), (-1920, 3840), (-2560, 6400), (-1366, 2732)]:
+            for pixel in range(width):
+                normalized = normalize_absolute_coordinate(origin + pixel, origin, width)
+                self.assertEqual(normalized * width // 65536, pixel)
+
     def test_coordinates_are_clamped(self) -> None:
         self.assertEqual(normalize_absolute_coordinate(-3000, -1920, 3840), 0)
         self.assertEqual(normalize_absolute_coordinate(3000, -1920, 3840), 65535)

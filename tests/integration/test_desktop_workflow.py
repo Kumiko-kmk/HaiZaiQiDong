@@ -59,6 +59,7 @@ class DesktopWorkflowIntegrationTests(RegistryTestCase):
         ready_state = service.confirm_card()
         self.assertEqual(ready_state["appState"], "ready")
 
+        router._handle_click(320.0, 240.0, pynput_mouse.Button.left, True)
         router._handle_click(
             320.0,
             240.0,

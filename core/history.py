@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import logging
+import math
+from collections import deque
 import threading
 from dataclasses import dataclass
 from datetime import datetime
@@ -73,30 +75,28 @@ class HistoryStore:
     def _load(self) -> None:
         if self._log_path is None or not self._log_path.is_file():
             return
+        loaded: deque[HistoryEntry] = deque(maxlen=self._max_entries)
         try:
-            lines = self._log_path.read_text(encoding="utf-8").splitlines()
+            with self._log_path.open("rb") as handle:
+                for line_number, line in enumerate(handle, start=1):
+                    self._persisted_line_count = line_number
+                    if not line.strip():
+                        continue
+                    try:
+                        payload = json.loads(line.decode("utf-8"))
+                        if not isinstance(payload, Mapping):
+                            raise ValueError("history row must be an object")
+                        loaded.appendleft(_entry_from_dict(payload))
+                    except (KeyError, TypeError, ValueError, OverflowError, RecursionError):
+                        _LOG.warning(
+                            "Ignoring invalid draw history row %d in %s",
+                            line_number, self._log_path,
+                        )
         except OSError:
             _LOG.warning("Unable to read draw history log: %s", self._log_path, exc_info=True)
             return
 
-        loaded: List[HistoryEntry] = []
-        for line_number, line in enumerate(lines, start=1):
-            if not line.strip():
-                continue
-            try:
-                payload = json.loads(line)
-                if not isinstance(payload, Mapping):
-                    raise ValueError("history row must be an object")
-                loaded.append(_entry_from_dict(payload))
-            except (KeyError, TypeError, ValueError, json.JSONDecodeError):
-                _LOG.warning(
-                    "Ignoring invalid draw history row %d in %s",
-                    line_number,
-                    self._log_path,
-                )
-
-        self._persisted_line_count = len(lines)
-        self._entries = list(reversed(loaded[-self._max_entries :]))
+        self._entries = list(loaded)
         if self._persisted_line_count > self._max_entries * 2:
             self._compact()
 
@@ -156,7 +156,7 @@ def _entry_from_dict(payload: Mapping[str, Any]) -> HistoryEntry:
     anchor = payload.get("anchor", (0.0, 0.0))
     if not isinstance(anchor, (list, tuple)) or len(anchor) != 2:
         raise ValueError("invalid anchor")
-    return HistoryEntry(
+    entry = HistoryEntry(
         timestamp=datetime.fromisoformat(str(payload["timestamp"])),
         preset_name=str(payload["presetName"]),
         anchor=(float(anchor[0]), float(anchor[1])),
@@ -174,3 +174,11 @@ def _entry_from_dict(payload: Mapping[str, Any]) -> HistoryEntry:
         message=str(payload.get("message", "")),
         event_count=int(payload.get("eventCount", 0)),
     )
+    if not all(math.isfinite(number) for number in (
+        *entry.anchor, entry.scale, entry.rotation_deg, entry.duration_sec,
+    )):
+        raise ValueError("non-finite history data")
+    for text in (entry.preset_name, entry.status, entry.message, entry.draw_button,
+                 entry.failure_code or "", entry.flip_label):
+        text.encode("utf-8")
+    return entry

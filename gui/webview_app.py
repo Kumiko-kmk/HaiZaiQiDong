@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import json
+import logging
+import queue
 import sys
+import threading
 from pathlib import Path
 
 import webview
@@ -17,6 +20,7 @@ from gui.app_service import (
 )
 from gui.web_api import WebApi
 
+_LOG = logging.getLogger(__name__)
 _SERVICE: AppService | None = None
 _API: WebApi | None = None
 _WINDOW: webview.Window | None = None
@@ -31,11 +35,17 @@ def _resource_dir() -> Path:
 def _notify_ui(state: dict) -> None:
     if _WINDOW is None:
         return
-    payload = json.dumps(state, ensure_ascii=False)
     try:
-        _WINDOW.evaluate_js(f"window.app && window.app.onStateUpdate({payload})")
+        payload = json.dumps(state, ensure_ascii=False, allow_nan=False)
+        _WINDOW.run_js(f"window.app && window.app.onStateUpdate({payload})")
     except Exception:
-        pass
+        _LOG.exception("Unable to update the WebView")
+
+
+def _dispatch_updates(updates: queue.SimpleQueue) -> None:
+    """WebView calls are synchronous. Keep them off the input and draw threads."""
+    while (state := updates.get()) is not None:
+        _notify_ui(state)
 
 
 def _window_bounds():
@@ -59,7 +69,8 @@ def run_app() -> None:
     _SERVICE = service
     _API = api
 
-    service.set_ui_notifier(_notify_ui)
+    updates = queue.SimpleQueue()
+    service.set_ui_notifier(updates.put)
     service.set_window_bounds_provider(_window_bounds)
 
     window = webview.create_window(
@@ -79,12 +90,16 @@ def run_app() -> None:
     _WINDOW = window
     api.bind_window(window)
 
+    threading.Thread(
+        target=_dispatch_updates, args=(updates,), daemon=True, name="webview-updates"
+    ).start()
+
     def on_loaded() -> None:
         service.start()
-        _notify_ui(service.get_state())
 
     def on_closing() -> None:
         service.shutdown()
+        updates.put(None)
 
     window.events.loaded += on_loaded
     window.events.closing += on_closing

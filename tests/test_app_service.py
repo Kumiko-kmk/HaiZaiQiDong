@@ -10,7 +10,8 @@ from core.transform import TransformState
 from core.preset_fit import MAX_ZOOM, MIN_ZOOM
 from gui.app_service import AppService
 from gui.state import AppState
-from tests.support import make_app_service
+from tests.support import make_app_service, make_preset
+from unittest.mock import patch
 
 
 class AppServiceTerminationTests(unittest.TestCase):
@@ -148,6 +149,52 @@ class AppServiceTerminationTests(unittest.TestCase):
         service.transform.zoom = MIN_ZOOM
         callbacks["on_scale"](1.0 / 1.1)
         self.assertEqual(service.transform.zoom, MIN_ZOOM)
+
+    @patch("core.preset_fit.get_screen_size", return_value=(1920, 1080))
+    def test_confirm_uses_visible_card_and_cancel_is_idempotent(self, _screen):
+        service, router, _controller = self._make_service()
+        service.app_state = AppState.IDLE
+        service.filtered_presets = [service.selected_preset, make_preset(preset_id="next")]
+        self.assertEqual(service.confirm_card("next")["selectedPresetId"], "next")
+        self.assertEqual(service.confirm_card("next")["appState"], "ready")
+        self.assertEqual(service.cancel_action()["appState"], "idle")
+        self.assertEqual(service.cancel_action()["appState"], "idle")
+        router.disable_ready_mode.assert_called_once()
+
+    def test_unavailable_preview_never_arms_global_clicks(self):
+        service, router, _controller = self._make_service()
+        service.app_state = AppState.IDLE
+        service.overlay_bridge.show.side_effect = RuntimeError("missing Tcl")
+        with self.assertLogs("gui.app_service", level="ERROR"):
+            response = service.confirm_card()
+        self.assertEqual(response["appState"], "idle")
+        self.assertIn("无法显示预览", response["message"])
+        router.enable_ready_mode.assert_not_called()
+
+    def test_progress_and_rotation_updates_skip_library_and_history(self):
+        service, _router, controller = self._make_service()
+        states = []
+        service.set_ui_notifier(states.append)
+        service._on_rotation(-5)
+        self.assertEqual(states[-1]["transform"]["rotationDeg"], 355)
+        service._start_draw((50, 80))
+        controller.start.call_args.kwargs["on_progress"](1, 1)
+        self.assertEqual(states[-1]["strokeIndex"], 1)
+        self.assertTrue(all("presets" not in s and "history" not in s for s in states))
+        service.set_ui_notifier(lambda _state: controller.cancel.assert_called_once())
+        service.cancel_action()
+        controller.cancel.assert_called_once()
+
+    def test_start_exception_restores_idle_and_reports_an_error(self):
+        service, router, controller = self._make_service()
+        controller.start.side_effect = RuntimeError("start failed")
+        states = []
+        service.set_ui_notifier(states.append)
+        with self.assertLogs("gui.app_service", level="ERROR"):
+            service._start_draw((50, 80))
+        self.assertEqual(service.app_state, AppState.IDLE)
+        self.assertIn("无法开始", states[-1]["message"])
+        router.disable_drawing_mode.assert_called_once()
 
     def test_ready_anchor_hides_preview_and_starts_drawing(self) -> None:
         service, router, controller = self._make_service()

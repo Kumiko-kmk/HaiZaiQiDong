@@ -102,8 +102,14 @@ def normalize_absolute_coordinate(value: float, origin: int, extent: int) -> int
     """Map a physical screen coordinate to the Win32 0..65535 range."""
     if extent <= 1:
         return 0
-    normalized = round((float(value) - origin) * 65535.0 / (extent - 1))
-    return max(0, min(65535, int(normalized)))
+    pixel = int(round(value)) - origin
+    if pixel <= 0:
+        return 0
+    if pixel >= extent - 1:
+        return 65535
+    # Windows maps absolute inputs back with floor(input * extent / 65536).
+    # Aim for the pixel center to avoid rounding one pixel to the left/top.
+    return int((pixel + 0.5) * 65536 / extent)
 
 
 class MouseController:

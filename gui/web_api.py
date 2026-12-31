@@ -24,8 +24,11 @@ class WebApi:
     def select_preset(self, preset_id: str) -> Dict[str, Any]:
         return self._service.select_preset(preset_id)
 
-    def confirm_card(self) -> Dict[str, Any]:
-        return self._service.confirm_card()
+    def confirm_card(self, preset_id: str | None = None) -> Dict[str, Any]:
+        return self._service.confirm_card(preset_id)
+
+    def cancel_action(self) -> Dict[str, Any]:
+        return self._service.cancel_action()
 
     def refresh_presets(self) -> Dict[str, Any]:
         return self._service.refresh_presets()

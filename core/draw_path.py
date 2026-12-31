@@ -275,10 +275,11 @@ def preview_max_half_extent(
     *,
     margin_px: float = PREVIEW_MARGIN_PX,
     min_half_extent: float = PREVIEW_MIN_HALF_EXTENT,
+    fit_scale: float | None = None,
 ) -> int:
-    """Fixed preview half-size large enough for the preset at maximum zoom."""
+    """Reserve the radius, not just axis extents, for rotation at maximum zoom."""
     transform = TransformState(
-        fit_scale=fit_scale_for_screen(preset),
+        fit_scale=fit_scale_for_screen(preset) if fit_scale is None else fit_scale,
         zoom=MAX_ZOOM,
     )
     return preview_half_extent(
@@ -288,6 +289,7 @@ def preview_max_half_extent(
         flatness_px,
         margin_px=margin_px,
         min_half_extent=min_half_extent,
+        any_rotation=True,
     )
 
 
@@ -299,6 +301,7 @@ def preview_half_extent(
     *,
     margin_px: float = PREVIEW_MARGIN_PX,
     min_half_extent: float = PREVIEW_MIN_HALF_EXTENT,
+    any_rotation: bool = False,
 ) -> int:
     """Half-size of a square preview window that fully contains the preset."""
     ax, ay = anchor
@@ -310,5 +313,6 @@ def preview_half_extent(
             transform,
             flatness_px,
         ):
-            half_extent = max(half_extent, abs(x - ax), abs(y - ay))
+            extent = math.hypot(x - ax, y - ay) if any_rotation else max(abs(x - ax), abs(y - ay))
+            half_extent = max(half_extent, extent)
     return int(math.ceil(max(min_half_extent, half_extent + margin_px)))
