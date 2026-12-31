@@ -177,6 +177,28 @@ class SvgContourParserTests(unittest.TestCase):
                 self.assertLess(480 * abs(1 - midpoint / 60), .75)
         self.assertEqual(drawing(.5, 100), drawing(100, 100))
 
+    def test_short_ellipse_arc_keeps_its_tip_and_curvature_after_transform(self):
+        tip = 1000 * (1 - math.sqrt(.96))
+        for sweep, sign in ((1, 1), (0, -1)):
+            for stretch in (1, 100, .01):
+                svg = (f'<svg><g transform="scale({stretch} 1)"><path fill="none" stroke="black" '
+                       f'd="M0 -20 A{1000 / stretch} 100 0 0 {sweep} 0 20"/></g></svg>')
+                with self.subTest(sweep=sweep, stretch=stretch):
+                    [stroke] = extract_svg_strokes(svg)
+                    points = stroke.segments[-1]["points"]
+                    self.assertLessEqual(len(points), 69)
+                    self.assertAlmostEqual(max(sign * x for x, _ in points), tip, places=9)
+                    for (x1, y1), (x2, y2) in zip(points, points[1:]):
+                        y = (y1 + y2) / 2
+                        target = 1000 * (math.sqrt(1 - (y / 100) ** 2) - math.sqrt(.96))
+                        # At 200% zoom this arc is 960 px high.
+                        self.assertLess(abs(sign * (x1 + x2) / 2 - target) * 960 / 40, .75)
+
+    def test_repeated_short_arcs_still_obey_the_global_sample_limit(self):
+        pair = "A1000 100 0 0 1 0 20 A1000 100 0 0 0 0 -20"
+        with self.assertRaisesRegex(ValueError, "过于复杂"):
+            svg_to_stroke_dicts('<svg><path d="M0 -20' + pair * 1000 + '"/></svg>')
+
     def test_transparent_artboard_and_inherited_guides_do_not_affect_scale(self):
         svg = """<svg>
           <rect width="1000" height="1000" fill="none"/>

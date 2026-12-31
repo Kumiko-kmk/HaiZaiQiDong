@@ -54,7 +54,7 @@ def _prepare_geometry(root: ET.Element) -> None:
     """Discard non-rendering subtrees before both contour and centerline passes."""
     remaining = MAX_CANVAS_POINTS
 
-    def include(element: ET.Element, depth: int, inherited: dict[str, str]) -> bool:
+    def include(element: ET.Element, depth: int, inherited: dict[str, str], parent: Affine) -> bool:
         nonlocal remaining
         tag = element.tag.rsplit("}", 1)[-1]
         if tag in {"defs", "symbol", "clipPath", "mask", "pattern", "marker", "metadata", "foreignObject"}:
@@ -76,6 +76,7 @@ def _prepare_geometry(root: ET.Element) -> None:
                 return False
         if depth > 64:
             raise ValueError("SVG 分组层级过深。")
+        matrix = _compose_affine(parent, _parse_transform_matrix(element.get("transform")))
         if tag == "path":
             current = start = (0.0, 0.0)
             for cmd, args in _path_commands(element.get("d", "")):
@@ -83,7 +84,7 @@ def _prepare_geometry(root: ET.Element) -> None:
                 if cmd in "Mm":
                     start = end
                 if cmd in "Aa":
-                    remaining -= len(_arc_points(current, end, args))
+                    remaining -= len(_arc_points(current, end, args, matrix))
                 else:
                     remaining -= max(1, len(args) // 2)
                 current = end
@@ -97,10 +98,10 @@ def _prepare_geometry(root: ET.Element) -> None:
             remaining -= 5
         if remaining < 0:
             raise ValueError("SVG 路径过于复杂，请适当简化后重试。")
-        element[:] = [child for child in element if include(child, depth + 1, style)]
+        element[:] = [child for child in element if include(child, depth + 1, style, matrix)]
         return True
 
-    if not include(root, 0, {}):
+    if not include(root, 0, {}, IDENTITY):
         raise ValueError("SVG contains no drawable strokes")
 
 
@@ -352,7 +353,7 @@ def _filled_element_polygons(
 ) -> list[StrokePoints]:
     polygons: list[StrokePoints] = []
     if tag == "path":
-        for subpath in _parse_path_segments(element.get("d", "")):
+        for subpath in _parse_path_segments(element.get("d", ""), matrix):
             if not subpath.closed:
                 return []
             transformed = _apply_affine_to_segments(subpath.segments, matrix)
@@ -410,7 +411,7 @@ def _walk_svg_element(
     tag = element.tag.rsplit("}", 1)[-1]
     if tag == "path":
         d = element.get("d", "")
-        for subpath in _parse_path_segments(d):
+        for subpath in _parse_path_segments(d, matrix):
             segments = _apply_affine_to_segments(subpath.segments, matrix)
             strokes.append(_StrokeRaw(segments=segments, closed=subpath.closed))
     elif tag == "line":
@@ -692,7 +693,7 @@ def _segment_control_points(segment: SegmentDict) -> List[Point]:
     raise ValueError(f"Unsupported segment type for bbox: {seg_type!r}")
 
 
-def _parse_path_segments(d: str) -> List[_StrokeRaw]:
+def _parse_path_segments(d: str, matrix: Affine) -> List[_StrokeRaw]:
     subpaths: List[_StrokeRaw] = []
     segments: List[SegmentDict] = []
     current = start = (0.0, 0.0)
@@ -746,7 +747,7 @@ def _parse_path_segments(d: str) -> List[_StrokeRaw]:
                 segments.append({"type": "quadraticBezier", "c": list(c), "to": list(end)})
                 prev_control = c
             elif upper == "A":
-                arc = _arc_points(current, end, args)
+                arc = _arc_points(current, end, args, matrix)
                 if len(arc) >= 2:
                     segments.extend(_points_to_polyline_segment(arc))
                 prev_control = None
@@ -761,9 +762,49 @@ def _reflect_control(current: Point, control: Point) -> Point:
     return (2 * current[0] - control[0], 2 * current[1] - control[1])
 
 
-def _arc_points(current: Point, end: Point, args: list[float]) -> StrokePoints:
+def _arc_points(current: Point, end: Point, args: list[float], matrix: Affine) -> StrokePoints:
     rx, ry, rotation, large, sweep = args[:5]
-    return _flatten_arc(current, end, rx, ry, rotation, int(large), int(sweep))
+    return _flatten_arc(current, end, rx, ry, rotation, int(large), int(sweep), matrix)
+
+
+def _arc_angles(start: float, delta: float, axes: tuple[Point, Point]) -> Iterator[float]:
+    """Sample the visible sweep, including its extrema after SVG transforms."""
+    span = abs(delta)
+    if not math.isfinite(span):
+        raise ValueError("SVG 圆弧角度无效。")
+    step = span / _STEPS_PER_TURN
+    if step == 0:
+        return
+    direction = math.copysign(1, delta)
+    # Each projected coordinate is a constant plus u*cos(t) + v*sin(t).
+    # Its extrema give both the exact tips and the size of this arc alone.
+    stops = {0.0, span}
+    radius = extent = 0.0
+    for u, v in axes:
+        amplitude = math.hypot(u, v)
+        if not math.isfinite(amplitude):
+            raise ValueError("SVG 圆弧变换超出范围。")
+        radius = max(radius, amplitude)
+        tip = math.atan2(v, u)
+        for angle in (tip, tip + math.pi):
+            offset = (direction * (angle - start)) % math.tau
+            if 1e-12 < offset < span - 1e-12:
+                stops.add(offset)
+        values = [u * math.cos(start + direction * t) + v * math.sin(start + direction * t)
+                  for t in stops]
+        extent = max(extent, max(values) - min(values))
+
+    # Linear interpolation error on a step h is at most radius*h*h/8.
+    # Match the full circle's relative error, even for a very short sweep.
+    # Cap at 64 steps plus at most four additional projected tips.
+    if radius:
+        step = max(step, math.tau / _STEPS_PER_TURN * math.sqrt(0.5 * (extent / radius)))
+    previous = 0.0
+    for stop in sorted(stops)[1:]:
+        count = max(1, math.ceil((stop - previous) / step - 1e-12))
+        for i in range(1, count + 1):
+            yield start + direction * (previous + (stop - previous) * i / count)
+        previous = stop
 
 
 def _flatten_arc(
@@ -774,6 +815,7 @@ def _flatten_arc(
     rotation_deg: float,
     large_arc: int,
     sweep: int,
+    matrix: Affine = IDENTITY,
 ) -> StrokePoints:
     if start == end:
         return [start]
@@ -832,18 +874,23 @@ def _flatten_arc(
     elif sweep == 1 and delta < 0:
         delta += 2 * math.pi
 
-    # Use the same angular resolution for equivalent artwork in any units.
-    segments = max(4, math.ceil(abs(delta) * _STEPS_PER_TURN / math.tau))
+    # Plan in displayed coordinates, then emit local points. The common
+    # transform pass applies the actual matrix once to all segment types.
+    a, b, c, d, _, _ = matrix
+    axes = (
+        (rx * (a * cos_phi + c * sin_phi), ry * (c * cos_phi - a * sin_phi)),
+        (rx * (b * cos_phi + d * sin_phi), ry * (d * cos_phi - b * sin_phi)),
+    )
     points: StrokePoints = [start]
-    for step in range(1, segments + 1):
-        t = step / segments
-        arc_angle = theta1 + delta * t
+    for arc_angle in _arc_angles(theta1, delta, axes):
         local = (rx * math.cos(arc_angle), ry * math.sin(arc_angle))
         point = (
             cos_phi * local[0] - sin_phi * local[1] + center[0],
             sin_phi * local[0] + cos_phi * local[1] + center[1],
         )
         points.append(point)
+    if len(points) == 1:
+        return [start, end]
     points[-1] = end
     return points
 

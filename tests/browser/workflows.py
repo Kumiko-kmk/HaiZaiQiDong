@@ -1,13 +1,17 @@
 """Real DOM/bridge tests. Run separately with python -m unittest tests.browser.workflows."""
 
 import json
+import math
 from datetime import datetime
 from unittest.mock import patch
 
 from playwright.sync_api import expect
 
 from core.draw_controller import DrawOutcome, DrawResult
+from core.draw_path import iter_stroke_screen_points
 from core.history import HistoryEntry
+from core.preset_fit import fit_scale_for_preset
+from core.transform import TransformState
 from gui.state import AppState
 from tests.browser.harness import BrowserCase
 from tests.support import write_preset
@@ -190,6 +194,26 @@ class DesktopWorkflows(BrowserCase):
         self.navigate("canvas")
         expect(page.locator("#btn-canvas-undo")).to_be_disabled()
         expect(page.locator("#btn-canvas-save")).to_be_disabled()
+
+    def test_short_svg_arc_survives_editable_canvas_save_and_drawing_at_max_zoom(self):
+        self.navigate("canvas")
+        svg = self.root / "弧线.svg"
+        svg.write_text('<svg><path fill="none" stroke="black" d="M0 -20 A1000 100 0 0 1 0 20"/></svg>')
+        self.choose_file(svg)
+        self.page.locator("#btn-canvas-upload-svg").click()
+        expect(self.page.locator("#btn-canvas-save")).to_be_enabled()
+        self.save("短弧")
+        preset = self.registry.get_editable_custom_preset(self.service.selected_preset.id)
+        [stroke] = preset.strokes
+        transform = TransformState(fit_scale=fit_scale_for_preset(preset, 1920, 1080), zoom=2)
+        points = list(iter_stroke_screen_points(stroke.segments, (0, 0), transform, .5))
+        scale = 960 / 40
+        width = scale * 1000 * (1 - math.sqrt(.96))
+        xs = [x for x, y in points]
+        self.assertAlmostEqual(max(xs) - min(xs), width, delta=.1)
+        for x, y in points:
+            expected = scale * 1000 * (math.sqrt(1 - (y / scale / 100) ** 2) - math.sqrt(.96))
+            self.assertAlmostEqual(x + width / 2, expected, delta=.75)
 
     def test_edit_and_svg_replacement_do_not_overwrite_original(self):
         page = self.page
