@@ -138,6 +138,7 @@ class AppService:
         state = self.refresh_presets()
         self._tick_thread = threading.Thread(target=self._tick_loop, daemon=True)
         self._tick_thread.start()
+        _LOG.info("Desktop ready with %d presets", len(self.filtered_presets))
         if self._ui_notifier is not None:
             self._ui_notifier(state)
 

@@ -48,6 +48,11 @@ jobs:
           if (!$sources -or (Get-ChildItem "$root\presets\data\sts2_*.json").Count -ne $sources.Count) {
             throw 'Incomplete preset library'
           }
+      - name: Verify startup and shutdown of the frozen EXE
+        if: matrix.python == '3.12'
+        timeout-minutes: 2
+        shell: pwsh
+        run: .\tests\windows_bundle.ps1
       - name: Start WebView2 and Tk together with native input disabled
         if: matrix.python == '3.12'
         timeout-minutes: 2
