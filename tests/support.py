@@ -108,6 +108,7 @@ def make_app_service(
         patch("gui.app_service.DrawController", return_value=controller),
         patch("gui.app_service.OverlayBridge", return_value=overlay),
         patch("gui.app_service.HistoryStore", return_value=Mock()),
+        patch("gui.app_service.history_log_path", return_value=None),
     ):
         service = AppService()
 
@@ -131,6 +132,9 @@ class RegistryTestCase(unittest.TestCase):
 
     def setUp(self) -> None:
         super().setUp()
+        screen = patch("core.preset_fit.get_screen_size", return_value=(1920, 1080))
+        screen.start()
+        self.addCleanup(screen.stop)
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)

@@ -3,7 +3,8 @@ $ErrorActionPreference = "Stop"
 $ProjectRoot = Split-Path -Parent $PSScriptRoot
 Set-Location $ProjectRoot
 
-$PythonCandidates = @()
+$VenvPython = Join-Path $ProjectRoot ".venv\Scripts\python.exe"
+$PythonCandidates = @(@{ Command = $VenvPython; Args = @() })
 if ($env:MOUSE_SKETCH_PYTHON) {
     $PythonCandidates += @{ Command = $env:MOUSE_SKETCH_PYTHON; Args = @() }
 }
@@ -13,7 +14,6 @@ $PythonCandidates += @(
     @{ Command = "py"; Args = @("-3.12") },
     @{ Command = "py"; Args = @("-3.11") },
     @{ Command = "py"; Args = @("-3.10") },
-    @{ Command = "py"; Args = @("-3.9") },
     @{ Command = "python"; Args = @() }
 )
 
@@ -21,7 +21,8 @@ $PythonCmd = $null
 $PythonArgs = @()
 foreach ($candidate in $PythonCandidates) {
     try {
-        & $candidate.Command @($candidate.Args) -c "import sys; assert (3, 9) <= sys.version_info[:2] <= (3, 12)" 2>$null
+        $CandidateArgs = $candidate.Args
+        & $candidate.Command @CandidateArgs scripts\check_env.py --interpreter 2>$null
         if ($LASTEXITCODE -ne 0) { continue }
         $PythonCmd = $candidate.Command
         $PythonArgs = $candidate.Args
@@ -32,23 +33,23 @@ foreach ($candidate in $PythonCandidates) {
 }
 
 if (-not $PythonCmd) {
-    throw "Python 3.9-3.12 not found. Install Python 3.12 and run this script again."
+    throw "Python 3.10-3.12 x64 with Tcl/Tk not found. Install Python 3.12 x64 and try again."
 }
 
 Write-Host "Using interpreter: $PythonCmd $PythonArgs"
 
-$VenvPython = Join-Path $ProjectRoot ".venv\Scripts\python.exe"
 if (Test-Path $VenvPython) {
     $VenvValid = $false
     try {
-        & $VenvPython -c "import sys" 2>$null
+        & $VenvPython scripts\check_env.py --interpreter 2>$null
         $VenvValid = $LASTEXITCODE -eq 0
     } catch {
         $VenvValid = $false
     }
     if (-not $VenvValid) {
-        Write-Host "Removing invalid virtual environment..."
-        Remove-Item -LiteralPath (Join-Path $ProjectRoot ".venv") -Recurse -Force
+        $Backup = ".venv.previous-" + [guid]::NewGuid().ToString("N")
+        Write-Host "Moving incompatible virtual environment to $Backup"
+        Rename-Item -LiteralPath (Join-Path $ProjectRoot ".venv") -NewName $Backup
     }
 }
 
@@ -61,6 +62,8 @@ if (-not (Test-Path $VenvPython)) {
 if ($LASTEXITCODE -ne 0) { throw "Failed to upgrade pip." }
 & $VenvPython -m pip install -r requirements-dev.txt
 if ($LASTEXITCODE -ne 0) { throw "Failed to install dependencies." }
+& $VenvPython scripts\check_env.py --build
+if ($LASTEXITCODE -ne 0) { throw "Environment check failed." }
 
 Write-Host ""
 Write-Host "Environment ready."

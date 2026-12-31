@@ -6,7 +6,7 @@ $VenvPython = Join-Path $ProjectRoot ".venv\Scripts\python.exe"
 $VenvReady = $false
 if (Test-Path $VenvPython) {
     try {
-        & $VenvPython -c "import sys" 2>$null
+        & $VenvPython scripts\check_env.py --build 2>$null
         $VenvReady = $LASTEXITCODE -eq 0
     } catch {
         $VenvReady = $false
@@ -30,6 +30,7 @@ if (Test-Path (Join-Path $BundledTk "tk.tcl")) {
 
 Write-Host "Building with PyInstaller (onedir)..."
 & $VenvPython -m PyInstaller HaiZaiQiDong.spec --noconfirm --clean
+if ($LASTEXITCODE -ne 0) { throw "PyInstaller failed (exit code $LASTEXITCODE)." }
 
 $OutDir = Join-Path $ProjectRoot "dist\HaiZaiQiDong"
 if (Test-Path (Join-Path $OutDir "HaiZaiQiDong.exe")) {
