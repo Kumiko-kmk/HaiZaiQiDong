@@ -52,16 +52,26 @@ def _prepare_geometry(root: ET.Element) -> None:
     """Discard non-rendering subtrees before both contour and centerline passes."""
     remaining = MAX_CANVAS_POINTS
 
-    def include(element: ET.Element, depth: int) -> bool:
+    def include(element: ET.Element, depth: int, inherited: dict[str, str]) -> bool:
         nonlocal remaining
         tag = element.tag.rsplit("}", 1)[-1]
         if tag in {"defs", "symbol", "clipPath", "mask", "pattern", "marker", "metadata", "foreignObject"}:
             return False
-        style, _ = _resolve_element_style(element, {}, False)
-        if (style.get("display", "").lower() == "none"
-                or style.get("visibility", "").lower() in {"hidden", "collapse"}
+        style, _ = _resolve_element_style(element, inherited, False)
+        if (style.get("display", "").strip().lower() == "none"
+                or style.get("visibility", "").strip().lower() in {"hidden", "collapse"}
                 or _style_number(style.get("opacity"), 1) <= 0):
             return False
+        if tag in {"path", "polygon", "rect", "circle", "ellipse", "polyline", "line"}:
+            # Keep unstyled line art, but ignore explicitly invisible drawing
+            # guides. A group can still contain children that override its paint.
+            fill = (tag != "line" and _paint_is_visible(style.get("fill", "black"))
+                    and _style_number(style.get("fill-opacity"), 1) > 0)
+            stroke = (_paint_is_visible(style.get("stroke"))
+                      and _style_number(style.get("stroke-opacity"), 1) > 0
+                      and _style_number(style.get("stroke-width"), 1) > 0)
+            if not fill and not stroke and style.keys() & {"fill", "stroke", "fill-opacity", "stroke-opacity", "stroke-width"}:
+                return False
         if depth > 64:
             raise ValueError("SVG 分组层级过深。")
         if tag == "path":
@@ -85,10 +95,10 @@ def _prepare_geometry(root: ET.Element) -> None:
             remaining -= 5
         if remaining < 0:
             raise ValueError("SVG 路径过于复杂，请适当简化后重试。")
-        element[:] = [child for child in element if include(child, depth + 1)]
+        element[:] = [child for child in element if include(child, depth + 1, style)]
         return True
 
-    if not include(root, 0):
+    if not include(root, 0, {}):
         raise ValueError("SVG contains no drawable strokes")
 
 
@@ -279,6 +289,7 @@ def _resolve_element_style(
         "opacity",
         "fill-opacity",
         "stroke-opacity",
+        "stroke-width",
     }
     for name in names:
         raw = element.get(name)
@@ -302,6 +313,8 @@ def _resolve_element_style(
 
 def _style_number(raw: str | None, fallback: float) -> float:
     try:
+        if raw and raw.strip().endswith("%"):
+            return float(raw.strip()[:-1]) / 100
         return float(raw) if raw is not None else fallback
     except ValueError:
         return fallback
@@ -309,7 +322,11 @@ def _style_number(raw: str | None, fallback: float) -> float:
 
 def _paint_is_visible(raw: str | None) -> bool:
     value = (raw or "").strip().lower().replace(" ", "")
-    return value not in {"", "none", "transparent", "rgba(0,0,0,0)"}
+    if value.startswith(("rgba(", "hsla(")) and value.endswith(")"):
+        return _style_number(value[:-1].rsplit(",", 1)[-1], 1) > 0
+    if value.startswith("#") and len(value) in (5, 9):
+        return not value.endswith("0" if len(value) == 5 else "00")
+    return value not in {"", "none", "transparent"}
 
 
 def _element_has_geometry(element: ET.Element, tag: str) -> bool:

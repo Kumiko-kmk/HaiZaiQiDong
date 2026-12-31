@@ -132,6 +132,21 @@ class SvgContourParserTests(unittest.TestCase):
         self.assertEqual(stroke.segments[1]["to"], [4, 1])
         self.assertEqual(stroke.segments[-1]["points"][-1], [14, 1])
 
+    def test_transparent_artboard_and_inherited_guides_do_not_affect_scale(self):
+        svg = """<svg>
+          <rect width="1000" height="1000" fill="none"/>
+          <path fill="none" stroke="rgba(0, 20, 10, 0)" d="M0 0L500 1000"/>
+          <path fill="#ffffff00" d="M0 0H100V100Z"/>
+          <g style="fill:none;stroke:none">
+            <rect width="400" height="200"/>
+            <path stroke="black" stroke-opacity="0%" d="M10 10L30 20"/>
+            <line stroke="red" stroke-width="0" x2="40"/>
+            <path stroke="black" d="M10 10L20 10"/>
+          </g>
+        </svg>"""
+        [stroke] = svg_to_stroke_dicts(svg)
+        self.assertEqual([s["to"] for s in stroke["segments"]], [[-60, 0], [60, 0]])
+
     def test_smooth_commands_only_reflect_same_curve_family(self):
         [stroke] = extract_svg_strokes(
             '<svg><path d="M0 0 Q1 2 3 4 S5 6 7 8 T10 10 t2 3"/></svg>'
