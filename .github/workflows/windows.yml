@@ -48,6 +48,11 @@ jobs:
           if (!$sources -or (Get-ChildItem "$root\presets\data\sts2_*.json").Count -ne $sources.Count) {
             throw 'Incomplete preset library'
           }
+      - name: Start WebView2 and Tk together with native input disabled
+        if: matrix.python == '3.12'
+        timeout-minutes: 2
+        shell: pwsh
+        run: .\.venv\Scripts\python.exe -m tests.windows_webview
       - name: Test the web interface with isolated presets and mock native input
         if: matrix.python == '3.12'
         shell: pwsh
