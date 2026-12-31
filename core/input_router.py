@@ -43,10 +43,7 @@ class InputRouter:
         self._on_anchor: Optional[AnchorCallback] = None
         self._on_scale: Optional[ScaleCallback] = None
         self._on_rotation: Optional[RotationCallback] = None
-        self._on_ready_cancel: Optional[VoidCallback] = None
-        self._on_draw_cancel: Optional[VoidCallback] = None
-        self._ready_cancel_requested = False
-        self._draw_cancel_requested = False
+        self._on_cancel: Optional[VoidCallback] = None
         self._suppress_physical_right_release = False
         self._suppressed_ready_keys: set[int] = set()
         self._position_lock = threading.Lock()
@@ -104,42 +101,52 @@ class InputRouter:
         on_rotation: RotationCallback,
         on_cancel: VoidCallback,
     ) -> None:
-        self.disable_drawing_mode()
         with self._mode_lock:
+            self._drawing_enabled = False
             self._panel_hit_test = panel_hit_test
             self._on_anchor = on_anchor
             self._on_scale = on_scale
             self._on_rotation = on_rotation
-            self._on_ready_cancel = on_cancel
-            self._ready_cancel_requested = False
+            self._on_cancel = on_cancel
             self._anchor_pressed = False
             self._ready_enabled = True
 
+    def _clear_ready_locked(self) -> None:
+        self._ready_enabled = False
+        self._anchor_pressed = False
+        self._panel_hit_test = None
+        self._on_anchor = None
+        self._on_scale = None
+        self._on_rotation = None
+
     def disable_ready_mode(self) -> None:
         with self._mode_lock:
-            self._ready_enabled = False
-            self._anchor_pressed = False
-            self._panel_hit_test = None
-            self._on_anchor = None
-            self._on_scale = None
-            self._on_rotation = None
-            self._on_ready_cancel = None
-            self._ready_cancel_requested = False
+            if self._ready_enabled:
+                self._clear_ready_locked()
+                self._on_cancel = None
 
-    def enable_drawing_mode(self, *, on_cancel: VoidCallback) -> None:
-        """Listen for one physical right-button press while drawing."""
-        self.disable_ready_mode()
+    def enable_drawing_mode(self, *, on_cancel: VoidCallback) -> bool:
+        """Atomically switch modes unless a preview cancellation is pending."""
         with self._mode_lock:
-            self._on_draw_cancel = on_cancel
-            self._draw_cancel_requested = False
+            if self._ready_enabled and self._on_cancel is None:
+                return False
+            self._clear_ready_locked()
             self._drawing_enabled = True
+            self._on_cancel = on_cancel
+            return True
 
     def disable_drawing_mode(self) -> None:
         """Stop accepting cancel requests but keep pending releases suppressed."""
         with self._mode_lock:
-            self._drawing_enabled = False
-            self._on_draw_cancel = None
-            self._draw_cancel_requested = False
+            if self._drawing_enabled:
+                self._drawing_enabled = False
+                self._on_cancel = None
+
+    def _take_cancel_locked(self) -> Optional[VoidCallback]:
+        # Capture once under the mode lock, invoke outside it. The callback can
+        # acquire the service lock while a simultaneous anchor changes modes.
+        callback, self._on_cancel = self._on_cancel, None
+        return callback
 
     def _handle_move(self, x: float, y: float, injected: bool = False) -> None:
         with self._position_lock:
@@ -155,23 +162,19 @@ class InputRouter:
     ) -> None:
         if injected:
             return
-        with self._mode_lock:
-            drawing_enabled = self._drawing_enabled
-            ready_enabled = self._ready_enabled
-            panel_hit_test = self._panel_hit_test
-            on_anchor = self._on_anchor
-
-        if drawing_enabled:
-            if button is mouse.Button.right and pressed:
-                self._request_draw_cancel_once(source="mouse_callback")
-            return
-        if not ready_enabled:
-            return
         if button is mouse.Button.right and pressed:
-            self._request_ready_cancel_once()
+            with self._mode_lock:
+                callback = self._take_cancel_locked()
+            if callback is not None:
+                callback()
             return
         if button is not mouse.Button.left:
             return
+        with self._mode_lock:
+            if not self._ready_enabled:
+                return
+            panel_hit_test = self._panel_hit_test
+            on_anchor = self._on_anchor
         in_panel = panel_hit_test is not None and panel_hit_test(x, y)
         with self._mode_lock:
             if not self._ready_enabled or self._on_anchor is not on_anchor:
@@ -187,8 +190,10 @@ class InputRouter:
         if injected:
             return
         if key == keyboard.Key.esc:
-            self._request_draw_cancel_once(source="escape")
-            self._request_ready_cancel_once()
+            with self._mode_lock:
+                callback = self._take_cancel_locked()
+            if callback is not None:
+                callback()
             return
         char = getattr(key, "char", None)
         if isinstance(char, str) and len(char) == 1:
@@ -213,25 +218,6 @@ class InputRouter:
             return False
         return True
 
-    def _request_ready_cancel_once(self) -> None:
-        with self._mode_lock:
-            if not self._ready_enabled or self._ready_cancel_requested:
-                return
-            self._ready_cancel_requested = True
-            callback = self._on_ready_cancel
-        if callback is not None:
-            callback()
-
-    def _request_draw_cancel_once(self, *, source: str = "unknown") -> None:
-        with self._mode_lock:
-            if not self._drawing_enabled or self._draw_cancel_requested:
-                return
-            self._draw_cancel_requested = True
-            callback = self._on_draw_cancel
-        _LOG.info("Draw cancellation requested source=%s", source)
-        if callback is not None:
-            callback()
-
     def _handle_win32_mouse_event(self, msg: int, data) -> bool:
         """Suppress physical right-click cancellation while allowing injected drawing."""
         # Skip our own events in pynput without suppressing them for the target.
@@ -244,15 +230,12 @@ class InputRouter:
 
         if msg == _WM_RBUTTONDOWN:
             with self._mode_lock:
-                drawing_enabled = self._drawing_enabled
-                ready_enabled = self._ready_enabled
-                if not drawing_enabled and not ready_enabled:
+                if not self._drawing_enabled and not self._ready_enabled:
                     return True
                 self._suppress_physical_right_release = True
-            if drawing_enabled:
-                self._request_draw_cancel_once(source="win32_physical_right")
-            else:
-                self._request_ready_cancel_once()
+                callback = self._take_cancel_locked()
+            if callback is not None:
+                callback()
             self._suppress_mouse_event()
             return False
 
@@ -282,12 +265,10 @@ class InputRouter:
                 if not active and vk_code not in self._suppressed_ready_keys:
                     return True
                 self._suppressed_ready_keys.add(vk_code)
-            if vk_code == _ESCAPE:
-                if drawing:
-                    self._request_draw_cancel_once(source="escape")
-                elif ready:
-                    self._request_ready_cancel_once()
-            elif ready:
+                callback = self._take_cancel_locked() if vk_code == _ESCAPE else None
+            if callback is not None:
+                callback()
+            elif ready and vk_code != _ESCAPE:
                 self._dispatch_ready_key(chr(vk_code))
             self._suppress_keyboard_event()
             return False

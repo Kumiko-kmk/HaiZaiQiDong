@@ -7,7 +7,7 @@ import binascii
 import logging
 import threading
 import time
-from functools import wraps
+from functools import partial, wraps
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
@@ -107,6 +107,7 @@ class AppService:
         self.app_state = AppState.IDLE
         self._state_lock = threading.RLock()
         self._revision = 0
+        self._session_id = 0
         self._stroke_index = 0
         self._progress_time = 0.0
         self._closing = False
@@ -466,13 +467,14 @@ class AppService:
             self.app_state = AppState.IDLE
             return self._build_state(message="无法显示预览，已取消绘制。请检查运行日志。")
         self.app_state = AppState.READY
+        self._session_id += 1
         _LOG.info("ready entered preset=%s", self.selected_preset.id)
         self.router.enable_ready_mode(
             panel_hit_test=self._panel_hit_test,
-            on_anchor=self._on_anchor,
+            on_anchor=partial(self._on_anchor, session_id=self._session_id),
             on_scale=self._on_scale,
             on_rotation=self._on_rotation,
-            on_cancel=self._cancel_ready,
+            on_cancel=partial(self._cancel_session, self._session_id),
         )
         self._notify_ui()
         return self._session_state()
@@ -491,11 +493,17 @@ class AppService:
         self._notify_ui()
 
     @_synchronized
-    def _on_anchor(self, anchor) -> None:
+    def _cancel_session(self, session_id: int) -> None:
+        if self._session_id == session_id:
+            self.cancel_action()
+
+    @_synchronized
+    def _on_anchor(self, anchor, *, session_id: int | None = None) -> None:
+        if session_id is not None and session_id != self._session_id:
+            return
         if self.app_state is not AppState.READY or self.selected_preset is None:
             return
         _LOG.info("anchor accepted x=%.1f y=%.1f", anchor[0], anchor[1])
-        self._exit_ready()
         self._start_draw(anchor)
 
     def _build_settings(self) -> DrawSettings:
@@ -512,10 +520,13 @@ class AppService:
         if preset is None:
             return
         session = DrawSession(preset=preset, anchor=anchor, settings=self._build_settings())
+        if not self.router.enable_drawing_mode(on_cancel=partial(self._cancel_session, self._session_id)):
+            self._cancel_ready()
+            return
+        self.overlay_bridge.hide()
         self.app_state = AppState.DRAWING
         self._stroke_index = 0
         self._progress_time = 0.0
-        self.router.enable_drawing_mode(on_cancel=self._request_termination)
         try:
             started = self.draw_controller.start(
                 session, on_progress=self._on_progress, on_finish=self._on_draw_finish

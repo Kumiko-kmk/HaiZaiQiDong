@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import threading
 import unittest
 from datetime import datetime
 from types import SimpleNamespace
 
 from core.draw_controller import DrawOutcome, DrawResult
+from core.input_router import InputRouter
 from core.mouse_controller import MouseButton
 from core.transform import TransformState
 from core.preset_fit import MAX_ZOOM, MIN_ZOOM
@@ -145,7 +147,6 @@ class AppServiceTerminationTests(unittest.TestCase):
 
     def test_ready_mode_wires_cancel_callback_and_clamps_keyboard_scaling(self) -> None:
         service, router, _controller = self._make_service()
-        service._reset_transform = AppService._reset_transform.__get__(service, AppService)
         service.transform = TransformState(zoom=MAX_ZOOM)
 
         service._enter_ready()
@@ -153,12 +154,48 @@ class AppServiceTerminationTests(unittest.TestCase):
         callbacks["on_scale"](1.1)
 
         self.assertEqual(service.transform.zoom, MAX_ZOOM)
-        self.assertEqual(callbacks["on_cancel"], service._cancel_ready)
         self.assertNotIn("on_flip", callbacks)
 
         service.transform.zoom = MIN_ZOOM
         callbacks["on_scale"](1.0 / 1.1)
         self.assertEqual(service.transform.zoom, MIN_ZOOM)
+        callbacks["on_cancel"]()
+        self.assertEqual(service.app_state, AppState.IDLE)
+
+    def test_escape_claimed_while_anchor_holds_lock_prevents_draw(self):
+        router = InputRouter()
+        ctx = make_app_service(router=router, state=AppState.IDLE)
+        service = ctx.service
+        service.confirm_card()
+        captured = threading.Event()
+        cancel = router._on_cancel
+
+        def pending_cancel():
+            captured.set()
+            cancel()
+
+        router._on_cancel = pending_cancel
+        with service._state_lock:
+            esc = SimpleNamespace(flags=0, vkCode=27)
+            thread = threading.Thread(target=router._handle_win32_keyboard_event, args=(0x100, esc))
+            thread.start()
+            self.assertTrue(captured.wait(2))
+            service._on_anchor((100, 100))
+        thread.join(2)
+        self.assertFalse(thread.is_alive())
+        ctx.controller.start.assert_not_called()
+        self.assertEqual(service.app_state, AppState.IDLE)
+
+    def test_old_input_callbacks_cannot_affect_another_preview(self):
+        service, router, controller = self._make_service()
+        service._enter_ready()
+        callbacks = router.enable_ready_mode.call_args.kwargs
+        service.cancel_action()
+        service.confirm_card()
+        callbacks["on_cancel"]()
+        callbacks["on_anchor"]((300, 400))
+        self.assertEqual(service.app_state, AppState.READY)
+        controller.start.assert_not_called()
 
     @patch("core.preset_fit.get_screen_size", return_value=(1920, 1080))
     def test_confirm_uses_visible_card_and_cancel_is_idempotent(self, _screen):
