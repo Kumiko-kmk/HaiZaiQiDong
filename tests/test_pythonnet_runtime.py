@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import sys
 import types
 import unittest
@@ -44,7 +45,7 @@ class PythonnetRuntimeTests(unittest.TestCase):
                 patch.object(pythonnet_runtime.sys, "platform", "win32"),
                 patch.object(pythonnet_runtime.sys, "frozen", True, create=True),
                 patch.object(pythonnet_runtime.sys, "_MEIPASS", str(root), create=True),
-                patch.object(pythonnet_runtime.os, "remove", remove),
+                patch.object(os, "remove", remove),
                 patch.dict(sys.modules, {"pythonnet": fake_pythonnet}),
             ):
                 pythonnet_runtime.configure_frozen_pythonnet()
@@ -54,8 +55,7 @@ class PythonnetRuntimeTests(unittest.TestCase):
                 domain="HaiZaiQiDong",
                 config_file=str(config),
             )
-            remove.assert_any_call(f"{python_runtime}:Zone.Identifier")
-            remove.assert_any_call(f"{webview_runtime}:Zone.Identifier")
+            remove.assert_not_called()
 
     def test_runtime_config_allows_internet_marked_assemblies(self) -> None:
         root = Path(__file__).resolve().parents[1]

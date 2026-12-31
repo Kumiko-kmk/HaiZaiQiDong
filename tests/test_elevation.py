@@ -85,13 +85,27 @@ class ElevationTests(unittest.TestCase):
         ):
             elevation.ensure_administrator()
 
+    def test_default_start_launches_ui_without_elevation(self) -> None:
+        with (
+            patch.object(main.sys, "argv", ["main.py"]),
+            patch.object(main, "ensure_administrator") as request,
+            patch.object(main, "_launch") as launch,
+        ):
+            self.assertEqual(main.main(), 0)
+        launch.assert_called_once_with()
+        request.assert_not_called()
+
     def test_unelevated_parent_exits_without_loading_ui(self) -> None:
-        with patch.object(main, "ensure_administrator", return_value=False):
+        with (
+            patch.object(main.sys, "argv", ["main.py", "--admin"]),
+            patch.object(main, "ensure_administrator", return_value=False),
+        ):
             self.assertEqual(main.main(), 0)
 
     def test_elevation_failure_is_shown_and_returns_error(self) -> None:
         error = elevation.ElevationError("cancelled")
         with (
+            patch.object(main.sys, "argv", ["main.py", "--admin"]),
             patch.object(main, "ensure_administrator", side_effect=error),
             patch.object(main, "show_elevation_error") as show_error,
         ):

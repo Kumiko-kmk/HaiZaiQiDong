@@ -5,7 +5,7 @@ import os
 import sys
 from pathlib import Path
 
-from PyInstaller.utils.hooks import collect_data_files, collect_submodules
+from PyInstaller.utils.hooks import collect_submodules
 
 block_cipher = None
 project_dir = Path(SPECPATH)
@@ -107,7 +107,7 @@ exe = EXE(
     strip=False,
     upx=True,
     console=False,
-    uac_admin=True,
+    uac_admin=False,
     disable_windowed_traceback=False,
     argv_emulation=False,
     target_arch=None,
